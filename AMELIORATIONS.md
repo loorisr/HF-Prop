@@ -51,6 +51,27 @@ Fichiers principaux modifiés : `engine/ohp.c`, `web/engine/p533.wasm`,
 `web/js/{app,engine,worker,pool,geo,solar,charts}.js`, `web/index.html`,
 `scripts/pack_data.py`, `tests/{unit,smoke}.mjs`, workflows CI, `README.md`.
 
+### Vérification des correctifs (commit `9b5bac8`)
+
+Relecture complète du diff des correctifs :
+
+- `node tests/unit.mjs` et `node tests/smoke.mjs` passent.
+- `p533.wasm` recompilé avec wasi-sdk 34 : binaire identique octet pour octet
+  au fichier commité, donc synchronisé avec `engine/ohp.c` (export `ohp_ion_size`).
+- `DATA_VERSION` (`2e88970526e3`) correspond bien au hash des fichiers de `web/data/`.
+
+Deux régressions introduites par les correctifs ont été corrigées :
+
+| Point | État | Problème et correctif |
+|---|---|---|
+| R.1 | ✅ | 🔴 **Boucle infinie de recréation des workers** (`pool.js`). `_crash()` recréait un worker immédiatement. Si le module `worker.js` ne se charge pas (hors ligne, 404), le nouveau worker plante aussitôt, et ainsi de suite, même sans tâche en attente : création de workers et requêtes réseau sans fin. **Correctif :** recréation paresseuse dans `_pump()`, seulement quand des tâches attendent et que le pool est sous sa taille cible. Chaque échec de chargement rejette une tâche, donc les tentatives sont bornées par la file. `pool.size` renvoie la taille cible. |
+| R.2 | ✅ | 🟠 **Perte du focus clavier dans la heatmap** (`charts.js`). Entrée/Espace choisit l'heure, ce qui redessine la heatmap : le focus retombait sur `<body>`. Il y avait aussi 13 arrêts de tabulation (un par bande) au lieu d'un seul pour un *roving tabindex*. **Correctif :** la cellule qui a le focus est retrouvée et refocalisée après le redessin, et il n'y a qu'un seul `tabindex="0"`. |
+
+À noter (comportement voulu, pas un bug) : comme la grille affichée est
+maintenant invalidée dès que sa clé ne correspond plus (point 1.12), la carte
+devient transparente pendant le recalcul, y compris quand on fait glisser le
+curseur d'heure. Avant, l'ancienne carte restait affichée, avec des valeurs périmées.
+
 ---
 
 ## 1. Bugs

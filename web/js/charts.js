@@ -44,7 +44,11 @@ function tooltip(container) {
  * data[h][b] = result object (or null).
  */
 export function drawHeatmap(container, { bands, data, hour, dark, onPickHour }) {
-  container.querySelector('svg')?.remove();
+  // Redrawing replaces every cell: remember the one that has keyboard focus,
+  // so picking an hour with Enter does not drop the focus on <body>.
+  const prev = container.querySelector('svg');
+  const focused = prev && prev.contains(document.activeElement) ? document.activeElement.getAttribute('data-cell') : null;
+  prev?.remove();
   const W = Math.max(300, container.clientWidth || 640), cell = W < 480 ? 18 : 22, padL = 40, padT = 6, padB = 22;
   const rows = bands.length;
   const cw = (W - padL - 4) / 24;
@@ -52,8 +56,9 @@ export function drawHeatmap(container, { bands, data, hour, dark, onPickHour }) 
   const svg = el('svg', { viewBox: `0 0 ${W} ${H}`, class: 'chart', role: 'group',
     'aria-label': 'Reliability by band and UTC hour' });
   const tip = tooltip(container);
-  // Roving tabindex: one tab stop per band (the selected hour), arrows move
-  // between cells, Enter/Space selects the hour.
+  // Roving tabindex: a single tab stop (the focused cell, else the top band at
+  // the selected hour), arrows move between cells, Enter/Space selects the hour.
+  const [stopH, stopB] = focused ? focused.split(',').map(Number) : [hour, rows - 1];
   const focusCell = (hh, bb) => {
     svg.querySelector(`[data-cell="${hh},${bb}"]`)?.focus();
   };
@@ -66,7 +71,7 @@ export function drawHeatmap(container, { bands, data, hour, dark, onPickHour }) 
       const v = res ? res.rel : NaN;
       const rect = el('rect', {
         x: padL + h * cw + 1, y: y + 1, width: cw - 2, height: cell - 2, rx: 2,
-        fill: relColor(v, dark), class: 'cell', tabindex: h === hour ? '0' : '-1',
+        fill: relColor(v, dark), class: 'cell', tabindex: h === stopH && b === stopB ? '0' : '-1',
         role: 'button', 'data-cell': `${h},${b}`,
         'aria-label': `${bands[b].name}, ${String(h).padStart(2, '0')}:00 UTC, ` +
           (res ? `reliability ${res.rel.toFixed(0)} %` : 'no result'),
@@ -108,6 +113,7 @@ export function drawHeatmap(container, { bands, data, hour, dark, onPickHour }) 
       .textContent = String(h).padStart(2, '0');
   }
   container.prepend(svg);
+  if (focused) focusCell(stopH, stopB);
 }
 
 /** Line chart of MUF (median) and FOT (90 % of days) over 24 h, MHz. */
