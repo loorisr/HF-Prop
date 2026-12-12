@@ -4,8 +4,11 @@ import { toLocator, parsePosition, distanceKm, bearingDeg, greatCircle, nightPol
 import { ssnFor } from './solar.js';
 import { LAT_MAX, scaleFor, cssGradient, makeGrid, sample, drawTile } from './render.js';
 import { drawHeatmap, drawMufChart, relColor } from './charts.js';
+import { DATA_VERSION } from './data-version.js';
 
 /* global L */
+
+const DATA_CACHE = 'hfprop-data-' + DATA_VERSION;
 
 const BANDS = [
   { name: '160m', f: 1.85 }, { name: '80m', f: 3.6 }, { name: '60m', f: 5.36 }, { name: '40m', f: 7.1 },
@@ -73,18 +76,23 @@ const defaults = {
 const MAP_RES = [12, 6, 3, 1.5, 0.75];
 const state = loadState();
 
+/** Merge a shared link (#tx=…&rx=…) over `s`. No-op for an empty hash. */
+function applyHash(s, h) {
+  if (![...h.keys()].length) return;
+  const pos = (k) => { const v = h.get(k); const p = v && parsePosition(v); return p || null; };
+  const tx = pos('tx');
+  if (tx) s.tx = tx;
+  if (h.has('rx')) s.rx = pos('rx'); // an empty rx= means "map only"
+  for (const k of ['ym', 'mode', 'antTx', 'antRx', 'mapKind', 'mapBand', 'mapStyle', 'view']) if (h.get(k)) s[k] = h.get(k);
+  for (const k of ['res', 'hour', 'ssn', 'power', 'hTx', 'hRx', 'noise', 'aimTx', 'aimRx']) if (h.get(k) && Number.isFinite(+h.get(k))) s[k] = +h.get(k);
+  // A link from an Auto-SSN sender must not inherit the recipient's manual SSN.
+  s.ssnAuto = !h.get('ssn');
+}
+
 function loadState() {
   let s = { ...defaults };
   try { Object.assign(s, JSON.parse(localStorage.getItem('hfprop-state') || '{}')); } catch { /* */ }
-  try {
-    const h = new URLSearchParams(location.hash.slice(1));
-    const pos = (k) => { const v = h.get(k); const p = v && parsePosition(v); return p || null; };
-    if (pos('tx')) s.tx = pos('tx');
-    if (pos('rx')) s.rx = pos('rx');
-    for (const k of ['ym', 'mode', 'antTx', 'antRx', 'mapKind', 'mapBand', 'mapStyle', 'view']) if (h.get(k)) s[k] = h.get(k);
-    for (const k of ['res', 'hour', 'ssn', 'power', 'hTx', 'hRx', 'noise', 'aimTx', 'aimRx']) if (h.get(k) && Number.isFinite(+h.get(k))) s[k] = +h.get(k);
-    if (h.get('ssn')) s.ssnAuto = false;
-  } catch { /* */ }
+  try { applyHash(s, new URLSearchParams(location.hash.slice(1))); } catch { /* */ }
   return normalize(s);
 }
 
@@ -107,7 +115,7 @@ function normalize(s) {
   pick('mapBand', (v) => BANDS.some((b) => b.name === v));
   pick('mapStyle', (v) => v === 'bands' || v === 'gradient');
   num('hour', 0, 23, true);
-  num('ssn', 1, 300);
+  num('ssn', 1, 311);
   num('power', 1, 10000);
   num('hTx', 1, 100); num('hRx', 1, 100);
   num('noise', 0, 3, true);
@@ -145,7 +153,7 @@ function engineCfg() {
   return {
     month,
     antFreqs: BANDS.map((b) => b.f),
-    params: { ssn: Math.max(1, Math.min(300, Math.round(state.ssn))), powerW: state.power, bw: m.bw, snrReq: m.snr, noise: state.noise, year },
+    params: { ssn: Math.max(1, Math.min(311, Math.round(state.ssn))), powerW: state.power, bw: m.bw, snrReq: m.snr, noise: state.noise, year },
     antTx: ant(state.antTx, state.hTx, state.aimTx),
     antRx: ant(state.antRx, state.hRx, state.aimRx),
   };
@@ -166,14 +174,23 @@ function setTiles() {
   map.getContainer().classList.toggle('map-dark', dark.matches);
 }
 setTiles();
-dark.addEventListener('change', () => { setTiles(); renderPath(); renderMapFromCache(); });
 
+const seriesColor = () => getComputedStyle(document.documentElement).getPropertyValue('--series-1').trim() || '#2a78d6';
 const icon = (cls) => L.divIcon({ className: '', html: `<div class="station-icon ${cls}"></div>`, iconSize: [16, 16], iconAnchor: [8, 8] });
 const txMarker = L.marker(state.tx, { icon: icon('tx'), draggable: true, zIndexOffset: 1000 }).addTo(map)
   .bindTooltip('TX', { permanent: true, direction: 'right', offset: [8, 0], className: 'station-label' });
 const rxMarker = L.marker(state.rx || [0, 0], { icon: icon('rx'), draggable: true }).bindTooltip('RX', { permanent: true, direction: 'right', offset: [8, 0], className: 'station-label' });
-const gcLine = L.polyline([], { color: getComputedStyle(document.documentElement).getPropertyValue('--series-1').trim() || '#2a78d6', weight: 2, opacity: 0.9, interactive: false }).addTo(map);
+const gcLine = L.polyline([], { color: seriesColor(), weight: 2, opacity: 0.9, interactive: false }).addTo(map);
 const night = L.polygon([], { stroke: false, fillColor: '#000', fillOpacity: 0.12, interactive: false }).addTo(map);
+
+dark.addEventListener('change', () => {
+  // Toggle the CSS filter on the existing tiles instead of recreating the
+  // OpenStreetMap layer (which would re-download every visible tile).
+  map.getContainer().classList.toggle('map-dark', dark.matches);
+  gcLine.setStyle({ color: seriesColor() });
+  renderPath();
+  renderMapFromCache();
+});
 
 // Coverage layer: tiles drawn on demand from the latest grid, so it stays sharp
 // at every zoom and repeats on wrapped world copies. Own pane, above the basemap
@@ -227,10 +244,12 @@ function unpin() {
 function fixLon(ll) { let lon = ((ll.lng + 180) % 360 + 360) % 360 - 180; return [ll.lat, lon]; }
 
 function setPos(which, pos) {
-  state[which] = [Math.max(-89.9, Math.min(89.9, pos[0])), pos[1]];
+  const lon = ((pos[1] + 180) % 360 + 360) % 360 - 180; // keep 180° in [-180, 180)
+  state[which] = [Math.max(-89.9, Math.min(89.9, pos[0])), lon];
   syncInputs();
   updateGeometry();
   saveState();
+  if (state.view === 'map') renderMapFromCache();
   schedule(which === 'tx' ? ['path', 'map'] : ['path']);
 }
 
@@ -243,8 +262,10 @@ function updateGeometry() {
     rxMarker.remove();
     gcLine.setLatLngs([]);
   }
-  const month = +state.ym.split('-')[1];
-  night.setLatLngs(nightPolygon(month, state.hour + 0.5));
+  const [year, month] = state.ym.split('-').map(Number);
+  // P.533 uses a whole-hour index; the old +0.5 h offset made the terminator
+  // disagree with the hour selected in the UI.
+  night.setLatLngs(nightPolygon(month, state.hour, year));
 }
 
 /* ---------------- controls ---------------- */
@@ -283,8 +304,10 @@ function syncInputs() {
   // Band only matters for reliability/SNR; MUF and FOT don't depend on the operating frequency.
   $('map-band').closest('.row').style.display = ['rel', 'snr'].includes(state.mapKind) ? '' : 'none';
   $('map-res').value = String(state.res);
-  $('tab-path').setAttribute('aria-selected', state.view === 'path');
-  $('tab-map').setAttribute('aria-selected', state.view === 'map');
+  for (const [id, active] of [['tab-path', state.view === 'path'], ['tab-map', state.view === 'map']]) {
+    $(id).setAttribute('aria-selected', active);
+    $(id).tabIndex = active ? 0 : -1;
+  }
   document.body.className = 'mode-' + state.view;
 }
 const fmtPos = (p) => `${toLocator(p[0], p[1])} (${p[0].toFixed(2)}, ${p[1].toFixed(2)})`;
@@ -313,7 +336,7 @@ $('tx-gps').addEventListener('click', () => {
 const on = (id, ev, fn) => $(id).addEventListener(ev, fn);
 const numIn = (v, lo, hi, d) => (Number.isFinite(+v) && v !== '' ? Math.max(lo, Math.min(hi, +v)) : d);
 on('month', 'change', () => { if ($('month').value) { state.ym = $('month').value; afterChange(['path', 'map']); if (state.ssnAuto) refreshSsn(); } });
-on('ssn', 'change', () => { state.ssn = numIn($('ssn').value, 1, 300, 100); afterChange(['path', 'map']); });
+on('ssn', 'change', () => { state.ssn = numIn($('ssn').value, 1, 311, 100); afterChange(['path', 'map']); });
 on('ssn-auto', 'change', () => { state.ssnAuto = $('ssn-auto').checked; syncInputs(); if (state.ssnAuto) refreshSsn(); else $('ssn-src').textContent = 'Manual SSN.'; saveState(); });
 on('hour', 'input', () => { state.hour = +$('hour').value; afterChange(['hour']); });
 on('hour-now', 'click', () => { state.hour = new Date().getUTCHours(); afterChange(['hour']); });
@@ -333,16 +356,34 @@ on('map-style', 'change', () => { state.mapStyle = $('map-style').value; syncInp
 on('map-res', 'change', () => { state.res = +$('map-res').value; afterChange(['map']); });
 on('tab-path', 'click', () => setView('path'));
 on('tab-map', 'click', () => setView('map'));
+for (const id of ['tab-path', 'tab-map']) {
+  $(id).addEventListener('keydown', (e) => {
+    if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+    e.preventDefault();
+    const next = id === 'tab-path' ? 'tab-map' : 'tab-path';
+    $(next).focus();
+    setView(next === 'tab-map' ? 'map' : 'path');
+  });
+}
 
 function setView(v) {
   state.view = v;
   afterChange([]);
   if (v === 'map') {
-    if (lastGrid) coverage.addTo(map);
-    $('legend').hidden = !lastGrid;
+    if (lastGrid) renderMapFromCache();
+    else $('legend').hidden = true;
     schedule(['map']);
-    hud('Hover to read values, tap to pin a point.');
-  } else { mapGen++; pool.cancelQueued((t) => t.type === 'grid'); progress(null); coverage.remove(); pinned = null; pinMarker.remove(); $('legend').hidden = true; hud('Tap the map to set the ' + (document.querySelector('input[name=tapset]:checked').value === 'tx' ? 'transmitter.' : 'receiver.')); requestAnimationFrame(renderPath); schedule(['path']); }
+    if (!pinned) hud('Hover to read values, tap to pin a point.');
+  } else {
+    mapGen++; pool.cancelQueued((t) => t.type === 'grid'); progress(null); coverage.remove(); pinned = null; pinMarker.remove(); $('legend').hidden = true;
+    hud('Tap the map to set the ' + (document.querySelector('input[name=tapset]:checked').value === 'tx' ? 'transmitter.' : 'receiver.'));
+    if (!state.rx) {
+      pathData = null;
+      $('path-summary').textContent = 'Set both stations to see the prediction.';
+      $('band-table').innerHTML = ''; $('heatmap').innerHTML = ''; $('mufchart').innerHTML = '';
+    }
+    requestAnimationFrame(renderPath); schedule(['path']);
+  }
   setTimeout(() => map.invalidateSize(), 50);
 }
 
@@ -350,6 +391,7 @@ function afterChange(what) {
   syncInputs();
   updateGeometry();
   saveState();
+  if (what.includes('map') || what.includes('hour')) renderMapFromCache();
   if (what.includes('hour')) {
     renderPath();
     schedule(['map']);
@@ -357,6 +399,21 @@ function afterChange(what) {
     schedule(what);
   }
 }
+
+// A shared link pasted into an already-open tab only changes the hash, which
+// does not reload the page: apply it live. saveState() uses replaceState, so it
+// never fires hashchange itself.
+window.addEventListener('hashchange', () => {
+  const h = new URLSearchParams(location.hash.slice(1));
+  if (![...h.keys()].length) return;
+  applyHash(state, h);
+  normalize(state);
+  // Reuse the tab-switch path: it syncs the inputs, saves the state, and
+  // adds/removes the coverage layer and grid jobs for the selected view.
+  setView(state.view);
+  if (state.ssnAuto) refreshSsn();
+  else $('ssn-src').textContent = 'Manual SSN.';
+});
 
 /* ---------------- HUD ---------------- */
 function hud(text) { $('hud-text').textContent = text; }
@@ -376,8 +433,12 @@ async function refreshSsn() {
     const r = await ssnFor(y, m);
     // Ignore a late answer for a month the user has already left.
     if (!state.ssnAuto || state.ym !== ym) return;
-    state.ssn = Math.max(1, Math.round(r.ssn));
+    const ssn = Math.max(1, Math.min(311, Math.round(r.ssn)));
     $('ssn-src').textContent = `NOAA SWPC ${r.src} smoothed SSN for ${r.tag}.`;
+    // Don't recompute the whole path/map when NOAA confirms the SSN we
+    // already used (typical on first load with a fresh cache).
+    if (ssn === Math.round(state.ssn)) return;
+    state.ssn = ssn;
     afterChange(['path', 'map']);
   } catch (e) {
     if (state.ym !== ym) return;
@@ -391,13 +452,21 @@ const pool = new Pool(defaultPoolSize());
 // Download a month's data once into the Cache Storage shared with the
 // workers, so N workers don't each download the same 3.6 MB.
 const cachedMonths = new Map();
+async function purgeOldCaches() {
+  if (!('caches' in self)) return;
+  try {
+    for (const k of await caches.keys()) {
+      if (k.startsWith('hfprop-data-') && k !== DATA_CACHE) await caches.delete(k);
+    }
+  } catch { /* Cache API unavailable */ }
+}
 function ensureCached(month) {
   if (!cachedMonths.has(month)) {
     cachedMonths.set(month, (async () => {
       if (!('caches' in self)) return;
       const mm = String(month).padStart(2, '0');
       const files = ['data/P1239-3.txt.gz', `data/ion${mm}.pk.gz`, `data/COEFF${mm}W.txt.gz`];
-      const cache = await caches.open('hfprop-data-v1');
+      const cache = await caches.open(DATA_CACHE);
       const todo = [];
       for (const f of files) {
         const url = new URL(f, location.href).href;
@@ -433,12 +502,13 @@ async function computePath() {
   if (!state.rx) return;
   const gen = ++pathGen;
   const cfg = engineCfg();
+  const tx = state.tx, rx = state.rx;
   $('path-summary').textContent = 'Computing…';
   await ensureCached(cfg.month);
   if (gen !== pathGen) return;
   try {
     const t0 = performance.now();
-    const data = await pool.run({ type: 'p2p', cfg, tx: state.tx, rx: state.rx, freqs: BANDS.map((b) => b.f) });
+    const data = await pool.run({ type: 'p2p', cfg, tx, rx, freqs: BANDS.map((b) => b.f) });
     if (gen !== pathGen) return;
     pathData = { data, ms: performance.now() - t0 };
     renderPath();
@@ -455,7 +525,7 @@ function status(rel) {
 }
 
 function renderPath() {
-  if (!pathData || state.view !== 'path') return;
+  if (!pathData || state.view !== 'path' || !state.rx) return;
   const { data } = pathData;
   const h = state.hour;
   const row = data[h];
@@ -511,27 +581,43 @@ function gridCacheFor(key) {
   while (gridCaches.size > GRID_CACHE_SIZE) gridCaches.delete(gridCaches.keys().next().value);
   return pts;
 }
-let lastGrid = null; // { grid, raw: Float32Array[n*4] } for HUD + re-render
+let lastGrid = null; // { grid, raw: Float32Array[n*4], key } for HUD + re-render
 
 function mapFreq() {
   return ['rel', 'snr'].includes(state.mapKind) ? BANDS.find((b) => b.name === state.mapBand).f : MAP_FREQ_MUF;
+}
+
+/** Everything the grid values depend on (except colors and resolution). */
+function mapKey() {
+  return JSON.stringify([engineCfg(), state.tx, state.hour, mapFreq()]);
 }
 
 async function computeMap() {
   const gen = ++mapGen;
   pool.cancelQueued((t) => t.type === 'grid');
   const cfg = engineCfg();
-  await ensureCached(cfg.month);
-  if (gen !== mapGen) return;
   const freq = mapFreq();
-  const key = JSON.stringify([cfg, state.tx, state.hour, freq]);
+  const tx = state.tx, hour = state.hour;
+  // Capture the key before the (possibly long) first download: if the user
+  // changes a setting meanwhile, the results stay attached to the old key and
+  // the newer run will supersede them.
+  const key = JSON.stringify([cfg, tx, hour, freq]);
+  await ensureCached(cfg.month);
+  if (gen !== mapGen || key !== mapKey()) return;
   const cache = gridCacheFor(key);
   // Coarse-to-fine up to the chosen resolution; each level reuses the coarser points.
   const levels = MAP_RES.filter((r) => r >= state.res);
   const t0 = performance.now();
+  // Progress is measured on the final grid only: coarse levels are subsets of
+  // it, so they must not be counted again.
+  const finalGrid = makeGrid(state.res);
+  const total = finalGrid.nLat * finalGrid.nLon;
   let done = 0;
-  const total = levels.reduce((s, st) => s + makeGrid(st).nLat * makeGrid(st).nLon, 0);
-  progress(0);
+  for (let i = 0; i < finalGrid.nLat; i++) for (let j = 0; j < finalGrid.nLon; j++) {
+    if (cache.has(finalGrid.lat(i).toFixed(2) + ',' + finalGrid.lon(j).toFixed(2))) done++;
+  }
+  progress(done / total);
+  if (!lastGrid) hud('Computing map…');
   for (const step of levels) {
     const grid = makeGrid(step);
     const missing = [];
@@ -543,7 +629,7 @@ async function computeMap() {
     const jobs = [];
     for (let s = 0; s < missing.length; s += chunk) {
       const pts = Float64Array.from(missing.slice(s, s + chunk));
-      jobs.push(pool.run({ type: 'grid', cfg, tx: state.tx, hour: state.hour, freqs: [freq], points: pts })
+      jobs.push(pool.run({ type: 'grid', cfg, tx, hour, freqs: [freq], points: pts })
         .then((res) => {
           // Keep finished results even if this run was superseded: they stay valid for `key`.
           for (let p = 0; p < pts.length / 2; p++) {
@@ -551,7 +637,7 @@ async function computeMap() {
           }
           if (gen !== mapGen) return;
           done += pts.length / 2;
-          progress(Math.min(1, (done + (grid.nLat * grid.nLon - missing.length / 2)) / total));
+          progress(Math.min(1, done / total));
         }));
     }
     try { await Promise.all(jobs); } catch (e) { if (e.message === 'cancelled' || gen !== mapGen) return; hud('Map failed: ' + e.message); progress(null); return; }
@@ -561,7 +647,7 @@ async function computeMap() {
       const v = cache.get(grid.lat(i).toFixed(2) + ',' + grid.lon(j).toFixed(2));
       if (v) raw.set(v, (i * grid.nLon + j) * 4);
     }
-    lastGrid = { grid, raw };
+    lastGrid = { grid, raw, key };
     renderMapFromCache();
     hud(`${grid.step}° grid ready (${((performance.now() - t0) / 1000).toFixed(1)} s, ${pool.size} workers)` + (step !== levels[levels.length - 1] ? ' — refining…' : ''));
     await new Promise((r) => setTimeout(r, 0));
@@ -575,7 +661,18 @@ const mapField = (kind = state.mapKind) =>
   (lastGrid ? { grid: lastGrid.grid, values: lastGrid.raw, stride: 4, off: KIND_INDEX[kind] } : null);
 
 function renderMapFromCache() {
-  if (!lastGrid || state.view !== 'map') return;
+  if (state.view !== 'map') return;
+  // The displayed grid must match the current selection; otherwise clear it
+  // instead of labelling old values with the new band/mode.
+  const hadGrid = !!lastGrid;
+  if (lastGrid && lastGrid.key !== mapKey()) lastGrid = null;
+  if (!lastGrid) {
+    mapScale = null;
+    coverage.repaint(); // mapField() is now null → transparent tiles
+    $('legend').hidden = true;
+    if (hadGrid) hud('Computing map…');
+    return;
+  }
   const scale = scaleFor(state.mapKind, { dark: dark.matches, snrReq: MODES[state.mode].snr, style: state.mapStyle, bands: BANDS });
   mapScale = scale;
   if (map.hasLayer(coverage)) coverage.repaint();
@@ -613,19 +710,23 @@ function bestBandBelow(f) {
 function hudAt(ll) {
   if (!lastGrid) return;
   const [lat, lon] = fixLon(ll);
-  if (Math.abs(lat) > LAT_MAX) return;
+  if (Math.abs(lat) > LAT_MAX) { hud('No map data beyond ±84° latitude.'); return; }
   const v = {};
   for (const [k, off] of Object.entries(KIND_INDEX)) v[k] = sample(lastGrid.grid, lastGrid.raw, lat, lon, 4, off);
   const loc = toLocator(lat, lon, 4);
   const d = Math.round(distanceKm(state.tx, [lat, lon]));
   let txt = `${loc} · ${d.toLocaleString()} km · MUF ${fmt1(v.muf)} · FOT ${fmt1(v.fot)} MHz`;
   const bb = bestBandBelow(v.fot);
-  if (state.mapKind === 'fot' || state.mapKind === 'muf') txt += bb ? ` → best ≈ ${bb.name}` : ' → below 160m';
-  else txt += ` · ${state.mapBand}: ${Number.isFinite(v.rel) ? v.rel.toFixed(0) + '%' : '—'}, SNR ${Number.isFinite(v.snr) ? v.snr.toFixed(0) + ' dB' : '—'}`;
+  if (state.mapKind === 'fot' || state.mapKind === 'muf') {
+    txt += !Number.isFinite(v.fot) ? ' → —' : bb ? ` → best ≈ ${bb.name}` : ' → below 160m';
+  } else {
+    txt += ` · ${state.mapBand}: ${Number.isFinite(v.rel) ? v.rel.toFixed(0) + '%' : '—'}, SNR ${Number.isFinite(v.snr) ? v.snr.toFixed(0) + ' dB' : '—'}`;
+  }
   hud((pinned ? '📍 ' : '') + txt);
 }
 
 /* ---------------- boot ---------------- */
+purgeOldCaches();
 syncInputs();
 updateGeometry();
 setView(state.view);

@@ -23,16 +23,16 @@ function num(...vals) {
 async function loadTables() {
   try {
     const c = JSON.parse(localStorage.getItem(KEY) || 'null');
-    if (c && Date.now() - c.t < 12 * 3600e3) return c;
+    const ttl = c && (c.ttl || 12 * 3600e3);
+    if (c && Date.now() - c.t < ttl) return c;
   } catch { /* ignore */ }
   const [pred, obs] = await Promise.allSettled([getJson(PRED), getJson(OBS)]);
   const table = {};
-  let lastObs = null;
   if (obs.status === 'fulfilled' && Array.isArray(obs.value)) {
     for (const e of obs.value) {
       const tag = String(e['time-tag'] || e.time_tag || '').slice(0, 7);
       const s = num(e.smoothed_ssn);
-      if (tag && s !== null) { table[tag] = { ssn: s, src: 'observed' }; lastObs = tag; }
+      if (tag && s !== null) table[tag] = { ssn: s, src: 'observed' };
     }
   }
   if (pred.status === 'fulfilled' && Array.isArray(pred.value)) {
@@ -43,7 +43,10 @@ async function loadTables() {
     }
   }
   if (!Object.keys(table).length) throw new Error('NOAA data unavailable');
-  const c = { t: Date.now(), table, lastObs };
+  // A partial table (one NOAA endpoint failed) is retried soon instead of
+  // being trusted for 12 h.
+  const complete = pred.status === 'fulfilled' && obs.status === 'fulfilled';
+  const c = { t: Date.now(), table, ttl: complete ? 12 * 3600e3 : 15 * 60e3 };
   try { localStorage.setItem(KEY, JSON.stringify(c)); } catch { /* ignore */ }
   return c;
 }

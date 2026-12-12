@@ -1,8 +1,9 @@
 // Web Worker: owns one P.533 engine instance and runs batches of paths.
 import { createEngine } from './engine.js';
+import { DATA_VERSION } from './data-version.js';
 
 const ROOT = new URL('../', self.location.href);
-const CACHE = 'hfprop-data-v1';
+const CACHE = 'hfprop-data-' + DATA_VERSION;
 
 async function fetchBytes(path) {
   const url = new URL(path, ROOT).href;
@@ -26,9 +27,14 @@ let enginePromise = null;
 let cfgKey = '';
 
 async function configure(cfg) {
-  const eng = await (enginePromise ||= createEngine({ fetchBytes }));
+  const eng = await (enginePromise ||= createEngine({ fetchBytes }).catch((e) => {
+    // Do not cache a rejected engine: the next task gets a fresh attempt.
+    enginePromise = null;
+    throw e;
+  }));
   const key = JSON.stringify(cfg);
   if (key === cfgKey) return eng;
+  cfgKey = ''; // the engine is not configured until every step below succeeds
   await eng.loadMonth(cfg.month);
   eng.setAntennaFreqs(cfg.antFreqs);
   eng.setParams(cfg.params);

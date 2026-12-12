@@ -24,6 +24,7 @@ ITURHFProp v14.3) compiled to WebAssembly.
 
 Local test: `cd web && python3 -m http.server 8000`, then open http://localhost:8000
 (a web server is needed: module workers and `fetch` don't work from `file://`).
+Unit and engine tests: `node tests/unit.mjs && node tests/smoke.mjs`.
 
 ## Where the data lives
 
@@ -31,7 +32,7 @@ Local test: `cd web && python3 -m http.server 8000`, then open http://localhost:
 |---|---|---|
 | Ionospheric maps foF2 / M(3000)F2 (1 file per month) | `web/data/ionMM.pk.gz`, in the repo | ≈3.5 MB/month, 42 MB total |
 | Noise coefficients (1 per month), P.1239 decile table | `web/data/*.txt.gz`, in the repo | ≈70 kB each |
-| Sunspot number | NOAA SWPC JSON API, fetched when the page opens (cached 12 h) | a few kB |
+| Sunspot number | NOAA SWPC JSON API, fetched when the page opens (cached 12 h, or 15 min after a partial answer) | a few kB |
 
 The ITU coefficients never change, so they are in the repository: no third-party
 dependency, and a browser only downloads the month it needs, once (Cache Storage).
@@ -82,7 +83,8 @@ Or with distro clang (older `wasm32-wasi` sysroot layout):
 
 Data (if you want to regenerate it): clone
 https://github.com/ITU-R-Study-Group-3/ITU-R-HF (tag v14.3) and run
-`python3 scripts/pack_data.py ITU-R-HF/ITURHFProp/Data web/data`.
+`python3 scripts/pack_data.py ITU-R-HF/ITURHFProp/Data web/data` (this also
+refreshes the versioned browser-cache name in `web/js/data-version.js`).
 
 ## Credits & licences
 

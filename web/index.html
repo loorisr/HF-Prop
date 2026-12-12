@@ -14,8 +14,8 @@
 <header class="topbar">
   <h1>HF Prop <span class="sub">ITU-R P.533-14</span></h1>
   <nav class="tabs" role="tablist">
-    <button role="tab" id="tab-path" aria-selected="true">Path</button>
-    <button role="tab" id="tab-map" aria-selected="false">Coverage map</button>
+    <button role="tab" id="tab-path" aria-selected="true" aria-controls="map results-path">Path</button>
+    <button role="tab" id="tab-map" aria-selected="false" aria-controls="map results-path">Coverage map</button>
   </nav>
 </header>
 
@@ -23,7 +23,7 @@
   <section class="map-wrap">
     <div id="map"></div>
     <div class="map-hud">
-      <div id="hud-text">Tap the map to set the receiver.</div>
+      <div id="hud-text" aria-live="polite">Tap the map to set the receiver.</div>
       <div id="progress" class="progress" hidden><div></div></div>
     </div>
     <div id="legend" class="legend" hidden></div>
@@ -50,10 +50,6 @@
         <label><input type="radio" name="tapset" value="tx"> TX</label>
       </div>
     </fieldset>
-
-
-
-
 
     <!-- Map settings -->
     <fieldset class="card map-only">
@@ -102,7 +98,7 @@
         <div class="row">
           <label for="ssn">Sunspot number (SSN)</label>
           <div class="inline">
-            <input id="ssn" type="number" min="1" max="300" step="1">
+            <input id="ssn" type="number" min="1" max="311" step="1">
             <label class="check" title="Smoothed SSN from NOAA SWPC"><input id="ssn-auto" type="checkbox" checked> Auto</label>
           </div>
         </div>
@@ -119,7 +115,7 @@
     <!-- Results -->
     <section id="results-path" class="card results path-only">
       <h2>Path</h2>
-      <div id="path-summary" class="summary">Set both stations to see the prediction.</div>
+      <div id="path-summary" class="summary" aria-live="polite">Set both stations to see the prediction.</div>
       <div id="band-table"></div>
       <h3>Reliability by band and hour (UTC)</h3>
       <div id="heatmap" class="chart-wrap"></div>
