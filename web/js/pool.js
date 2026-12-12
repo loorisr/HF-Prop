@@ -18,9 +18,10 @@ export class Pool {
     this.queue = [];
     this.pending = new Map();
     this.nextId = 1;
+    this.target = size;
     for (let i = 0; i < size; i++) this._spawn();
   }
-  get size() { return this.workers.length; }
+  get size() { return this.target; }
 
   _spawn() {
     const w = new Worker(new URL('./worker.js', import.meta.url), { type: 'module' });
@@ -50,6 +51,11 @@ export class Pool {
   }
 
   _pump() {
+    // Replace crashed workers lazily, only when there is work for them: a
+    // worker whose module cannot load (offline, 404) would otherwise be
+    // respawned in an endless loop. Each failed load rejects one task, so
+    // the retries are bounded by the queue.
+    while (this.queue.length > this.idle.length && this.workers.length < this.target) this._spawn();
     while (this.idle.length && this.queue.length) {
       const w = this.idle.pop();
       const job = this.queue.shift();
@@ -85,8 +91,7 @@ export class Pool {
     if (j >= 0) this.idle.splice(j, 1);
     w.terminate();
     // A dead worker (module failed to load, WASM trap, …) is not reusable:
-    // replace it so later tasks get a fresh engine.
-    this._spawn();
+    // _pump() replaces it with a fresh one when the next task comes.
     this._pump();
   }
 }
