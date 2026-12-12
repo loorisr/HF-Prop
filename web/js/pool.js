@@ -1,12 +1,13 @@
 // Small worker pool. Each worker holds its own engine (~45 MB), so the pool
-// size is capped; on phones / low-memory devices it stays at 2.
+// size is capped; on phones / low-memory devices it stays at 3 or less.
 
 export function defaultPoolSize() {
   const cores = navigator.hardwareConcurrency || 4;
-  const mem = navigator.deviceMemory || 4; // GB (Chromium only)
+  const mem = navigator.deviceMemory; // GB; undefined outside Chromium
   const mobile = /Android|iPhone|iPad|Mobile/i.test(navigator.userAgent);
+  const small = mobile || (mem !== undefined && mem <= 4);
   let n = Math.max(1, cores - 1);
-  n = Math.min(n, mobile || mem <= 4 ? 3 : 6);
+  n = Math.min(n, small ? 3 : 6);
   return n;
 }
 
@@ -17,15 +18,19 @@ export class Pool {
     this.queue = [];
     this.pending = new Map();
     this.nextId = 1;
-    for (let i = 0; i < size; i++) {
-      const w = new Worker(new URL('./worker.js', import.meta.url), { type: 'module' });
-      w.onmessage = (ev) => this._done(w, ev.data);
-      w.onerror = (ev) => this._crash(w, ev);
-      this.workers.push(w);
-      this.idle.push(w);
-    }
+    for (let i = 0; i < size; i++) this._spawn();
   }
   get size() { return this.workers.length; }
+
+  _spawn() {
+    const w = new Worker(new URL('./worker.js', import.meta.url), { type: 'module' });
+    w.onmessage = (ev) => this._done(w, ev.data);
+    w.onerror = (ev) => this._crash(w, ev);
+    w.onmessageerror = (ev) => this._crash(w, ev);
+    this.workers.push(w);
+    this.idle.push(w);
+    return w;
+  }
 
   run(task, transfer = []) {
     return new Promise((resolve, reject) => {
@@ -56,9 +61,10 @@ export class Pool {
   }
 
   _done(w, msg) {
+    if (!this.workers.includes(w)) return; // already terminated after a crash
     const p = this.pending.get(msg.id);
     this.pending.delete(msg.id);
-    this.idle.push(w);
+    if (!this.idle.includes(w)) this.idle.push(w);
     if (p) {
       if (msg.ok) p.job.resolve(msg.data);
       else p.job.reject(new Error(msg.error));
@@ -67,12 +73,20 @@ export class Pool {
   }
 
   _crash(w, ev) {
+    if (!this.workers.includes(w)) return; // onerror can fire more than once
     const p = this.pending.get(w._jobId);
     if (p) {
       this.pending.delete(w._jobId);
       p.job.reject(new Error(ev.message || 'worker crashed'));
     }
-    this.idle.push(w);
+    const i = this.workers.indexOf(w);
+    if (i >= 0) this.workers.splice(i, 1);
+    const j = this.idle.indexOf(w);
+    if (j >= 0) this.idle.splice(j, 1);
+    w.terminate();
+    // A dead worker (module failed to load, WASM trap, …) is not reusable:
+    // replace it so later tasks get a fresh engine.
+    this._spawn();
     this._pump();
   }
 }

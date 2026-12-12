@@ -45,22 +45,33 @@ export async function createEngine({ fetchBytes, log = () => {} }) {
   if (rc !== 0) throw new Error('ohp_init failed: ' + rc);
 
   const resPtr = X.ohp_result_ptr();
+  const ionSize = X.ohp_ion_size();
   let month = 0;
 
   async function loadMonth(m) {
+    if (!Number.isInteger(m) || m < 1 || m > 12) throw new Error('bad month ' + m);
     if (m === month) return;
+    // Forget the loaded month before touching the arrays: if anything below
+    // fails, the engine must not pretend the old month is still coherent.
+    month = 0;
     const mm = String(m).padStart(2, '0');
     const [ion, coeff] = await Promise.all([
       fetchBytes(`data/ion${mm}.pk.gz`).then(gunzip),
       fetchBytes(`data/COEFF${mm}W.txt.gz`).then(gunzip),
     ]);
+    if (ion.length !== ionSize) {
+      throw new Error(`bad ion file for month ${mm}: ${ion.length} bytes, expected ${ionSize}`);
+    }
     dataDir.dir.contents.set(`COEFF${mm}W.txt`, new File(coeff));
-    const ptr = X.ohp_ion_buffer();
-    new Uint8Array(X.memory.buffer, ptr, ion.length).set(ion);
-    const r = X.ohp_load_month(m);
-    if (r !== 0) throw new Error('ohp_load_month failed: ' + r);
-    dataDir.dir.contents.delete(`COEFF${mm}W.txt`);
-    month = m;
+    try {
+      const ptr = X.ohp_ion_buffer();
+      new Uint8Array(X.memory.buffer, ptr, ionSize).set(ion);
+      const r = X.ohp_load_month(m);
+      if (r !== 0) throw new Error('ohp_load_month failed: ' + r);
+      month = m;
+    } finally {
+      dataDir.dir.contents.delete(`COEFF${mm}W.txt`);
+    }
   }
 
   function setParams({ ssn, powerW, bw, snrReq, noise, year }) {

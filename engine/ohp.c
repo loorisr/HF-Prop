@@ -209,6 +209,11 @@ EXPORT(ohp_ion_buffer) uint8_t *ohp_ion_buffer(void) {
 	return ion_buf;
 }
 
+/* Size in bytes of the packed ionosphere data expected by ohp_load_month(). */
+EXPORT(ohp_ion_size) int ohp_ion_size(void) {
+	return NION * 2 * 2;
+}
+
 /*
  * Decode the packed ionosphere data and read the month's noise coefficients.
  * Packed format (little endian), for foF2 then M3kF2, each NION values in the
@@ -220,6 +225,10 @@ EXPORT(ohp_ion_buffer) uint8_t *ohp_ion_buffer(void) {
 EXPORT(ohp_load_month) int ohp_load_month(int month /* 1..12 */) {
 	int rv, a, i, j, k, m;
 	if (!initialised || !ion_buf) return -1;
+	if (month < 1 || month > 12) return -2;
+	/* Invalidate the current month first: if anything below fails, the
+	 * foF2/M3kF2 arrays are no longer a complete, coherent month. */
+	month_loaded = -1;
 	for (a = 0; a < 2; a++) {
 		const uint8_t *lo = ion_buf + (size_t)a * NION * 2;
 		const uint8_t *hi = lo + NION;

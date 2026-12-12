@@ -4,8 +4,10 @@ const D2R = Math.PI / 180;
 const R2D = 180 / Math.PI;
 
 export function toLocator(lat, lon, chars = 6) {
-  let x = lon + 180;
-  let y = lat + 90;
+  // Clamp the upper edges: lon 180 and lat 90 belong to the last subsquare,
+  // not to a field letter past R.
+  let x = Math.max(0, Math.min(lon + 180, 359.9999));
+  let y = Math.max(0, Math.min(lat + 90, 179.9999));
   const A = 'ABCDEFGHIJKLMNOPQRSTUVWX';
   let s = A[Math.floor(x / 20)] + A[Math.floor(y / 10)];
   x %= 20; y %= 10;
@@ -21,7 +23,7 @@ export function toLocator(lat, lon, chars = 6) {
 export function parsePosition(text) {
   const t = String(text || '').trim();
   const m = t.match(/^([A-Ra-r]{2})(\d\d)([A-Xa-x]{2})?(\d\d)?$/);
-  if (m) {
+  if (m && !(m[4] && !m[3])) {
     const A = 'ABCDEFGHIJKLMNOPQRSTUVWX';
     let lon = A.indexOf(m[1][0].toUpperCase()) * 20 - 180 + Number(m[2][0]) * 2;
     let lat = A.indexOf(m[1][1].toUpperCase()) * 10 - 90 + Number(m[2][1]);
@@ -79,9 +81,10 @@ export function greatCircle(a, b, n = 128) {
   return segs;
 }
 
-/** Subsolar point for the 15th of `month` (1-12) at `utcHour`. */
+/** Subsolar point for the 15th of `month` (1-12) at `utcHour` (decimal). */
 export function subsolar(month, utcHour, year = new Date().getUTCFullYear()) {
-  const date = Date.UTC(year, month - 1, 15, utcHour, 30);
+  // Date.UTC truncates fractional hours, so add them as milliseconds.
+  const date = Date.UTC(year, month - 1, 15) + utcHour * 3600e3;
   const n = date / 86400000 - 10957.5; // days since J2000
   const L = (280.46 + 0.9856474 * n) % 360;
   const g = ((357.528 + 0.9856003 * n) % 360) * D2R;
@@ -96,8 +99,8 @@ export function subsolar(month, utcHour, year = new Date().getUTCFullYear()) {
 }
 
 /** Polygon (lat/lon ring) covering the night side. */
-export function nightPolygon(month, utcHour) {
-  const [dec, slon] = subsolar(month, utcHour);
+export function nightPolygon(month, utcHour, year) {
+  const [dec, slon] = subsolar(month, utcHour, year);
   const pts = [];
   const tanDec = Math.tan(dec * D2R);
   for (let lon = -180; lon <= 180; lon += 2) {

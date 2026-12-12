@@ -49,9 +49,14 @@ export function drawHeatmap(container, { bands, data, hour, dark, onPickHour }) 
   const rows = bands.length;
   const cw = (W - padL - 4) / 24;
   const H = padT + rows * cell + padB;
-  const svg = el('svg', { viewBox: `0 0 ${W} ${H}`, class: 'chart', role: 'img',
+  const svg = el('svg', { viewBox: `0 0 ${W} ${H}`, class: 'chart', role: 'group',
     'aria-label': 'Reliability by band and UTC hour' });
   const tip = tooltip(container);
+  // Roving tabindex: one tab stop per band (the selected hour), arrows move
+  // between cells, Enter/Space selects the hour.
+  const focusCell = (hh, bb) => {
+    svg.querySelector(`[data-cell="${hh},${bb}"]`)?.focus();
+  };
   for (let r = 0; r < rows; r++) {
     const b = rows - 1 - r; // highest band first
     const y = padT + r * cell;
@@ -61,17 +66,38 @@ export function drawHeatmap(container, { bands, data, hour, dark, onPickHour }) 
       const v = res ? res.rel : NaN;
       const rect = el('rect', {
         x: padL + h * cw + 1, y: y + 1, width: cw - 2, height: cell - 2, rx: 2,
-        fill: relColor(v, dark), class: 'cell',
+        fill: relColor(v, dark), class: 'cell', tabindex: h === hour ? '0' : '-1',
+        role: 'button', 'data-cell': `${h},${b}`,
+        'aria-label': `${bands[b].name}, ${String(h).padStart(2, '0')}:00 UTC, ` +
+          (res ? `reliability ${res.rel.toFixed(0)} %` : 'no result'),
       }, svg);
-      rect.addEventListener('pointerenter', (ev) => {
+      const showTip = () => {
         const box = container.getBoundingClientRect();
         const rr = rect.getBoundingClientRect();
         tip.show(`<b>${bands[b].name} · ${String(h).padStart(2, '0')}:00 UTC</b><br>` +
           (res ? `Reliability ${res.rel.toFixed(0)}%<br>SNR ${res.snr.toFixed(0)} dB<br>MUF ${res.muf50.toFixed(1)} MHz` : 'no result'),
           rr.left - box.left + rr.width / 2, rr.top - box.top);
-      });
+      };
+      rect.addEventListener('pointerenter', showTip);
       rect.addEventListener('pointerleave', () => tip.hide());
+      rect.addEventListener('focus', () => {
+        for (const other of svg.querySelectorAll('rect.cell')) other.setAttribute('tabindex', '-1');
+        rect.setAttribute('tabindex', '0');
+        showTip();
+      });
+      rect.addEventListener('blur', () => tip.hide());
       rect.addEventListener('click', () => onPickHour?.(h));
+      rect.addEventListener('keydown', (ev) => {
+        let dh = 0, db = 0;
+        if (ev.key === 'ArrowLeft') dh = -1;
+        else if (ev.key === 'ArrowRight') dh = 1;
+        else if (ev.key === 'ArrowUp') db = 1;
+        else if (ev.key === 'ArrowDown') db = -1;
+        else if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); onPickHour?.(h); return; }
+        else return;
+        ev.preventDefault();
+        focusCell(Math.max(0, Math.min(23, h + dh)), Math.max(0, Math.min(rows - 1, b + db)));
+      });
     }
   }
   // selected hour outline
