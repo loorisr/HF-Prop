@@ -18,6 +18,9 @@
 
 #include "Common.h"
 #include "P533.h"
+#ifndef OHP_REFERENCE
+#include "fast/fast.h"
+#endif
 
 #define EXPORT(name) __attribute__((export_name(#name)))
 
@@ -59,6 +62,8 @@ struct AntSpec {
 };
 static struct AntSpec ant_spec[2];
 static int ant_dirty = 1;
+/* Part of the TX power below 1 W, in dB (<= 0): see ohp_set_params(). */
+static double tx_offset = 0.0;
 
 /* Complex helpers (avoid depending on <complex.h> in wasi-libc). */
 typedef struct { double re, im; } cplx;
@@ -138,19 +143,20 @@ static double ant_gain(const struct AntSpec *a, double psi, double phi, double f
  * A "follow" antenna (heading < 0) always points at the far end, so its gain
  * toward the other station depends only on elevation: we store the boresight
  * elevation profile at every azimuth and never need to re-aim it.
+ * offset: dB added to every gain.
  */
-static void fill_antenna(struct Antenna *A, const struct AntSpec *a) {
+static void fill_antenna(struct Antenna *A, const struct AntSpec *a, double offset) {
 	int f, az, el;
 	double prof[91];
 	for (f = 0; f < A->freqn; f++) {
 		double fmhz = A->freqs[f];
 		if (a->type == ANT_ISO || a->heading < 0.0) {
-			for (el = 0; el < 91; el++) prof[el] = ant_gain(a, el * D2R, 0.0, fmhz);
+			for (el = 0; el < 91; el++) prof[el] = ant_gain(a, el * D2R, 0.0, fmhz) + offset;
 			for (az = 0; az < 360; az++) memcpy(A->pattern[f][az], prof, sizeof(prof));
 		} else {
 			for (az = 0; az < 360; az++) {
 				double phi = ((double)az - a->heading) * D2R;
-				for (el = 0; el < 91; el++) A->pattern[f][az][el] = ant_gain(a, el * D2R, phi, fmhz);
+				for (el = 0; el < 91; el++) A->pattern[f][az][el] = ant_gain(a, el * D2R, phi, fmhz) + offset;
 			}
 		}
 	}
@@ -229,6 +235,9 @@ EXPORT(ohp_load_month) int ohp_load_month(int month /* 1..12 */) {
 	/* Invalidate the current month first: if anything below fails, the
 	 * foF2/M3kF2 arrays are no longer a complete, coherent month. */
 	month_loaded = -1;
+#ifndef OHP_REFERENCE
+	ohp_fast_invalidate();
+#endif
 	for (a = 0; a < 2; a++) {
 		const uint8_t *lo = ion_buf + (size_t)a * NION * 2;
 		const uint8_t *hi = lo + NION;
@@ -255,19 +264,30 @@ EXPORT(ohp_load_month) int ohp_load_month(int month /* 1..12 */) {
 /*
  * Station / circuit parameters.
  *   ssn       12-month smoothed sunspot number (1..311)
- *   txpow_w   transmitter power (W)
+ *   txpow_w   transmitter power (W), 1 mW or more. P533() rejects anything
+ *             below 1 W, so the missing dB are taken off the TX antenna gain,
+ *             which enters the field strength in the same sum.
  *   bw        bandwidth (Hz)
  *   snrr      required SNR (dB in bw)
  *   noise     man-made noise: 0 city, 1 residential, 2 rural, 3 quiet rural
  *   year
  */
 EXPORT(ohp_set_params) void ohp_set_params(int ssn, double txpow_w, double bw, double snrr, int noise, int year) {
+	double offset;
 	if (ssn < 1) ssn = 1;
 	if (ssn > 311) ssn = 311;
 	path.SSN = ssn;
 	if (txpow_w < 0.001) txpow_w = 0.001;
 	path.txpower = 10.0 * log10(txpow_w / 1000.0);
-	if (path.txpower < -30.0) path.txpower = -30.0;
+	offset = 0.0;
+	if (path.txpower < -30.0) {
+		offset = path.txpower + 30.0;
+		path.txpower = -30.0;
+	}
+	if (offset != tx_offset) {
+		tx_offset = offset;
+		ant_dirty = 1;
+	}
 	path.BW = bw;
 	path.SNRr = snrr;
 	path.noiseP.ManMadeNoise = (double)noise;
@@ -307,7 +327,7 @@ static void prepare_antennas(void) {
 			A[f]->freqn = ant_nfreq;
 			for (k = 0; k < ant_nfreq; k++) A[f]->freqs[k] = ant_freqs[k];
 		}
-		fill_antenna(A[f], s);
+		fill_antenna(A[f], s, f == 0 ? tx_offset : 0.0);
 	}
 	ant_dirty = 0;
 }

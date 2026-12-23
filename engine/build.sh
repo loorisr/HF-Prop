@@ -8,6 +8,14 @@
 #   TARGET=wasm32-wasi ./build.sh
 #
 # Output: ../web/engine/p533.wasm (override with OUT=path)
+#
+# VARIANT selects the sources:
+#   fast       (default) fast/ replaces the vendor files of the same name
+#   reference  ITU code only, unmodified
+#   check      fast/ without its interpolation fix: must be bit-identical to
+#              "reference" (see ../tests/compare.mjs)
+#
+# The build is reproducible: same toolchain, same bytes.
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -22,14 +30,31 @@ TARGET="${TARGET:-wasm32-wasip1}"
 OUT="${OUT:-../web/engine/p533.wasm}"
 mkdir -p "$(dirname "$OUT")"
 
-SRCS=(vendor/*.c ohp.c)
+VARIANT="${VARIANT:-fast}"
+DEFS=()
+case "$VARIANT" in
+  fast) ;;
+  check) DEFS+=(-DOHP_REFERENCE_INTERP) ;;
+  reference) DEFS+=(-DOHP_REFERENCE) ;;
+  *) echo "unknown VARIANT: $VARIANT" >&2; exit 1 ;;
+esac
+
+# The link order follows the glob order, which depends on the locale.
+export LC_ALL=C
+SRCS=()
+for f in vendor/*.c; do
+  if [[ "$VARIANT" != reference && -f "fast/${f##*/}" ]]; then f="fast/${f##*/}"; fi
+  SRCS+=("$f")
+done
+SRCS+=(ohp.c)
 
 "$CC" --version | head -1
 "$CC" --target="$TARGET" --sysroot="$SYSROOT" \
   ${OPT:--O3 -flto -msimd128 -mbulk-memory -mnontrapping-fptoint} \
   -mexec-model=reactor \
   -include ohp_shim.h -Ivendor \
-  -DNDEBUG -std=gnu99 \
+  -DNDEBUG -std=gnu99 ${DEFS[@]+"${DEFS[@]}"} \
+  -D__TIMESTAMP__='"reproducible build"' \
   -Wno-everything \
   -Wl,--strip-all -Wl,-z,stack-size=1048576 -Wl,--initial-memory=16777216 -Wl,--max-memory=1073741824 \
   "${SRCS[@]}" -o "$OUT"
