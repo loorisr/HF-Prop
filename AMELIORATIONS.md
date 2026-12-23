@@ -6,7 +6,7 @@ Cette revue couvre aussi le code ITU de `engine/vendor/`, exclu de la précéden
 
 | Point | État | Problème et correctif |
 |---|---|---|
-| B.1 | ✅ | 🔴 **SSN automatique environ 1,7 fois trop élevé** (`solar.js`). La NOAA publie le SSN en version 2, les cartes ITU attendent la version 1. Conversion `v1 = v2 × 0,6` (Rec. ITU-R P.371-9, annexe 1, éq. 2) et échelle précisée dans l'interface. Pour décembre 2026 : 49 au lieu de 81, soit une MUF 12 à 19 % plus basse en moyenne sur 4 trajets depuis Paris. |
+| B.1 | ✅ | 🔴 **SSN automatique environ 1,7 fois trop élevé** (`solar.js`). La NOAA publie le SSN en version 2, les cartes ITU attendent la version 1. Conversion `v1 = v2 × 0,6` (Rec. ITU-R P.371-9, annexe 1, éq. 2). En mode manuel, une note rappelle l'échelle attendue ; les SSN déjà enregistrés ou présents dans un lien partagé ne sont pas convertis. Pour décembre 2026 : 49 au lieu de 81, soit une MUF 12 à 19 % plus basse en moyenne sur 4 trajets depuis Paris. |
 | B.2 | ✅ | 🟠 **Mois saisi à la main non validé** (`app.js`) dans les navigateurs sans sélecteur de mois : « 12/2026 » provoquait une erreur. Voir `parseMonth()`. |
 | B.3 | ✅ | 🟠 **Curseur d'heure et limite de `replaceState()`** : Safari lève une exception après 100 appels en 30 s, ce qui interrompait la mise à jour. L'URL est écrite au plus toutes les 400 ms. |
 | B.4 | ✅ | 🟠 **Point épinglé** : le message « grid ready » remplaçait ses valeurs après chaque calcul. |

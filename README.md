@@ -42,7 +42,9 @@ you can enter the SSN by hand.
 **Sunspot number scale.** NOAA and SILSO publish the smoothed SSN on the version 2
 scale (since 2015), but the ITU maps are built on version 1. The app converts NOAA
 values as prescribed by [Rec. ITU-R P.371-9](https://www.itu.int/rec/R-REC-P.371/en)
-(`v1 = v2 × 0.6`). A manual SSN must be on the version 1 scale.
+(`v1 = v2 × 0.6`). A manual SSN must be on the version 1
+scale: the app shows a reminder next to the field. Values saved in the browser or in
+links shared before this conversion existed are not converted.
 
 The ionospheric files are re-packed by `scripts/pack_data.py` (uint16 quantisation
 — 0.33 kHz on foF2 — delta coding + byte planes): 3.5 MB instead of 9.4 MB gzipped

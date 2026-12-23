@@ -301,8 +301,6 @@ function updateGeometry() {
   night.setLatLngs(nightPolygon(month, state.hour, year));
 }
 
-const MANUAL_SSN = `Manual SSN, version 1 scale (ITU maps). NOAA and SILSO publish version 2: multiply by ${SSN_V2_TO_V1}.`;
-
 /* ---------------- controls ---------------- */
 function fillSelect(sel, items) {
   sel.innerHTML = items.map(([v, t]) => `<option value="${v}">${t}</option>`).join('');
@@ -319,6 +317,7 @@ function syncInputs() {
   $('ssn').value = Math.round(state.ssn);
   $('ssn-auto').checked = state.ssnAuto;
   $('ssn').disabled = state.ssnAuto;
+  $('ssn-note').hidden = state.ssnAuto; // scale expected for a manual value
   $('hour').value = state.hour;
   $('hour-out').textContent = `${String(state.hour).padStart(2, '0')}:00`;
   $('power').value = state.power;
@@ -380,7 +379,7 @@ on('month', 'change', () => {
   if (state.ssnAuto) refreshSsn();
 });
 on('ssn', 'change', () => { state.ssn = numIn($('ssn').value, 1, 311, defaults.ssn); afterChange(['path', 'map']); });
-on('ssn-auto', 'change', () => { state.ssnAuto = $('ssn-auto').checked; syncInputs(); if (state.ssnAuto) refreshSsn(); else $('ssn-src').textContent = MANUAL_SSN; saveState(); });
+on('ssn-auto', 'change', () => { state.ssnAuto = $('ssn-auto').checked; syncInputs(); if (state.ssnAuto) refreshSsn(); else $('ssn-src').textContent = ''; saveState(); });
 on('hour', 'input', () => { state.hour = +$('hour').value; afterChange(['hour']); });
 on('hour-now', 'click', () => { state.hour = new Date().getUTCHours(); afterChange(['hour']); });
 on('power', 'change', () => { state.power = numIn($('power').value, POWER_MIN, POWER_MAX, defaults.power); afterChange(['path', 'map']); });
@@ -457,7 +456,7 @@ window.addEventListener('hashchange', () => {
   // adds/removes the coverage layer and grid jobs for the selected view.
   setView(state.view);
   if (state.ssnAuto) refreshSsn();
-  else $('ssn-src').textContent = MANUAL_SSN;
+  else $('ssn-src').textContent = '';
 });
 
 /* ---------------- HUD ---------------- */
@@ -486,7 +485,7 @@ async function refreshSsn() {
     state.ssn = ssn;
     afterChange(['path', 'map']);
   } catch (e) {
-    if (state.ym !== ym) return;
+    if (!state.ssnAuto || state.ym !== ym) return;
     $('ssn-src').innerHTML = '<span class="bad">NOAA data unreachable.</span> Uncheck Auto to enter the SSN yourself.';
   }
 }
@@ -762,7 +761,7 @@ purgeOldCaches();
 syncInputs();
 updateGeometry();
 setView(state.view);
-if (state.ssnAuto) refreshSsn(); else $('ssn-src').textContent = MANUAL_SSN;
+if (state.ssnAuto) refreshSsn(); else $('ssn-src').textContent = '';
 schedule(['path', 'map']);
 // Warm all workers (decode the month's data) once the download is cached.
 ensureCached(engineCfg().month).then(() => {
