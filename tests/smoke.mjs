@@ -81,6 +81,28 @@ for (const f of [7.1, 14.1, 21.1]) {
   near(r.snr, dip[f].snr, 1e-6, `month reload ${f} MHz SNR`);
 }
 
+// Below 1 W (rejected by P533 itself) the power must still scale: -10 dB per decade.
+const params = { ssn: 120, bw: 3000, snrReq: 10, noise: NOISE.residential, year: 2025 };
+for (const rx of [[40.7, -74.0], [-33.9, 151.2]]) { // short and long models
+  const snr = [2, 0.2, 0.02].map((powerW) => {
+    eng.setParams({ ...params, powerW });
+    return eng.run(48.85, 2.35, ...rx, 15, 14.1).snr;
+  });
+  near(snr[1], snr[0] - 10, 1e-6, '0.2 W is 10 dB below 2 W');
+  near(snr[2], snr[0] - 20, 1e-6, '0.02 W is 20 dB below 2 W');
+}
+eng.setParams({ ...params, powerW: 100 });
+
+// The ionospheric maps are interpolated without jumps at the borders of their
+// 1.5° cells, in all four quadrants (the ITU code mirrors the cells to the
+// south and west, see engine/fast/CalculateCPParameters.c).
+for (const [lat, lon] of [[13.5, 60], [13.5, -60], [-13.5, 60], [-13.5, -60], [-33, -70.5], [0, 0], [0, -180]]) {
+  const muf = (dLat, dLon) => eng.run(lat + dLat, lon + dLon, lat + dLat, lon + dLon, 15, 7.1).muf50;
+  const e = 1e-5;
+  near(muf(-e, e), muf(e, e), 1e-3, `no jump in latitude at ${lat},${lon}`);
+  if (lon > -180) near(muf(e, -e), muf(e, e), 1e-3, `no jump in longitude at ${lat},${lon}`);
+}
+
 // A truncated ionosphere file must be rejected before it reaches the heap.
 const bad = await createEngine({
   fetchBytes: async (p) => (p.includes('/ion') ? gzipSync(new Uint8Array(16)) : bytes(p)),

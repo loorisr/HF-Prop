@@ -93,13 +93,13 @@
       <div class="grid2">
         <div class="row">
           <label for="month">Month</label>
-          <input id="month" type="month">
+          <input id="month" type="month" placeholder="YYYY-MM" title="Year and month, e.g. 2026-12">
         </div>
         <div class="row">
-          <label for="ssn">Sunspot number (SSN)</label>
+          <label for="ssn" title="12-month smoothed sunspot number R12, version 1 scale as required by ITU-R P.371-9. NOAA and SILSO publish version 2: multiply by 0.6.">Sunspot number (SSN v1)</label>
           <div class="inline">
             <input id="ssn" type="number" min="1" max="311" step="1">
-            <label class="check" title="Smoothed SSN from NOAA SWPC"><input id="ssn-auto" type="checkbox" checked> Auto</label>
+            <label class="check" title="Smoothed SSN from NOAA SWPC, converted to version 1"><input id="ssn-auto" type="checkbox" checked> Auto</label>
           </div>
         </div>
       </div>
@@ -130,8 +130,8 @@
       <div class="grid2">
         <div class="row">
           <label for="power">Power (W)</label>
-          <input id="power" type="number" min="1" max="10000" step="1" list="power-list">
-          <datalist id="power-list"><option value="5"><option value="10"><option value="50"><option value="100"><option value="400"><option value="1000"></datalist>
+          <input id="power" type="number" min="0.01" max="10000" step="any" list="power-list">
+          <datalist id="power-list"><option value="0.2"><option value="1"><option value="5"><option value="10"><option value="50"><option value="100"><option value="400"><option value="1000"></datalist>
         </div>
         <div class="row">
           <label for="mode">Mode</label>

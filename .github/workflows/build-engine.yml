@@ -2,13 +2,16 @@ name: Rebuild WASM engine
 
 # The compiled engine (web/engine/p533.wasm) is committed, so the site needs
 # no build step. Run this manually after changing engine/ to rebuild and
-# download it; pull requests touching the engine also build and test it.
+# download it; pull requests touching the engine also build and test it, and
+# check that the committed file is up to date (the build is reproducible).
 on:
   workflow_dispatch:
   pull_request:
     paths:
       - 'engine/**'
+      - 'web/engine/**'
       - 'web/js/engine.js'
+      - 'tests/compare.mjs'
       - 'web/vendor/wasi/**'
 
 env:
@@ -26,6 +29,10 @@ jobs:
           curl -fsSL "https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-$v/wasi-sdk-$v.0-x86_64-linux.tar.gz" | tar xz -C "$RUNNER_TEMP"
           echo "WASI_SDK=$RUNNER_TEMP/wasi-sdk-$v.0-x86_64-linux" >> "$GITHUB_ENV"
       - run: engine/build.sh
+      - name: Build the variants for the comparison with the ITU code
+        run: |
+          VARIANT=reference OUT="$RUNNER_TEMP/reference.wasm" engine/build.sh
+          VARIANT=check OUT="$RUNNER_TEMP/check.wasm" engine/build.sh
       - uses: actions/setup-node@v7
         with:
           node-version: 26
@@ -33,7 +40,10 @@ jobs:
         run: |
           node tests/unit.mjs
           node tests/smoke.mjs
+          node tests/compare.mjs "$RUNNER_TEMP/reference.wasm" "$RUNNER_TEMP/check.wasm"
       - uses: actions/upload-artifact@v7
         with:
           name: p533-wasm
           path: web/engine/p533.wasm
+      - name: Check that the committed engine is up to date
+        run: git diff --exit-code --stat -- web/engine/p533.wasm

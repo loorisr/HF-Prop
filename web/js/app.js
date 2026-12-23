@@ -1,8 +1,8 @@
 // HF Prop — UI. Static site: everything runs in the browser.
 import { Pool, defaultPoolSize } from './pool.js';
 import { toLocator, parsePosition, distanceKm, bearingDeg, greatCircle, nightPolygon } from './geo.js';
-import { ssnFor } from './solar.js';
-import { LAT_MAX, scaleFor, cssGradient, makeGrid, sample, drawTile } from './render.js';
+import { ssnFor, parseMonth, SSN_V2_TO_V1 } from './solar.js';
+import { LAT_MAX, scaleFor, cssGradient, makeGrid, sample, drawTile, GridStore } from './render.js';
 import { drawHeatmap, drawMufChart, relColor } from './charts.js';
 import { DATA_VERSION } from './data-version.js';
 
@@ -53,6 +53,7 @@ const ANTS = [
   { id: 'yagi5', type: 3, extra: 2.5, label: '5-el Yagi' },
 ];
 const antById = (id) => ANTS.find((a) => a.id === id) || ANTS[0];
+const POWER_MIN = 0.01, POWER_MAX = 10000; // W
 const MAP_FREQ_MUF = 14.1; // MUF/FOT do not depend on the operating frequency
 
 const $ = (id) => document.getElementById(id);
@@ -66,13 +67,14 @@ const defaults = {
   rx: [40.71, -74.0],
   ym: `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, '0')}`,
   hour: now.getUTCHours(),
-  ssn: 100, ssnAuto: true,
+  ssn: 60, ssnAuto: true, // version 1 scale, see solar.js
   power: 100, mode: 'SSB',
   antTx: 'dipole', hTx: 10, antRx: 'dipole', hRx: 10, noise: 1,
   aimTx: -1, aimRx: -1, // antenna heading in degrees true; -1 = always aimed at the other station
   mapKind: 'fot', mapBand: '20m', mapStyle: 'bands', res: 1.5,
 };
-// Selectable map grid steps (degrees). Each must divide 2*LAT_MAX and 360.
+// Selectable map grid steps (degrees). Each must divide 2*LAT_MAX and 360, and be
+// a multiple of FINEST_STEP (render.js).
 const MAP_RES = [12, 6, 3, 1.5, 0.75];
 const state = loadState();
 
@@ -107,7 +109,7 @@ function normalize(s) {
   pick('view', (v) => v === 'path' || v === 'map');
   pick('tx', isPos);
   if (s.rx !== null) pick('rx', isPos);
-  pick('ym', (v) => /^\d{4}-(0[1-9]|1[0-2])$/.test(v));
+  pick('ym', (v) => v && parseMonth(v) === v);
   pick('mode', (v) => !!MODES[v]);
   pick('antTx', (v) => ANTS.some((a) => a.id === v));
   pick('antRx', (v) => ANTS.some((a) => a.id === v));
@@ -116,7 +118,7 @@ function normalize(s) {
   pick('mapStyle', (v) => v === 'bands' || v === 'gradient');
   num('hour', 0, 23, true);
   num('ssn', 1, 311);
-  num('power', 1, 10000);
+  num('power', POWER_MIN, POWER_MAX);
   num('hTx', 1, 100); num('hRx', 1, 100);
   num('noise', 0, 3, true);
   for (const k of ['aimTx', 'aimRx']) {
@@ -130,8 +132,26 @@ function normalize(s) {
   pick('res', (v) => MAP_RES.includes(v));
   return s;
 }
+// Browsers limit the rate of replaceState() (Safari throws after 100 calls in
+// 30 s) and dragging the hour slider calls saveState() at every step: the URL is
+// updated at once, then at most every URL_PERIOD, the last state always being
+// written.
+const URL_PERIOD = 400; // ms
+let urlTimer = 0, urlTime = -Infinity;
+function updateUrl() {
+  urlTimer = 0;
+  urlTime = performance.now();
+  try { history.replaceState(null, '', '#' + stateHash()); } catch { /* rate limit: the next change retries */ }
+}
+
 function saveState() {
   try { localStorage.setItem('hfprop-state', JSON.stringify(state)); } catch { /* */ }
+  const wait = urlTime + URL_PERIOD - performance.now();
+  if (wait <= 0) updateUrl();
+  else if (!urlTimer) urlTimer = setTimeout(updateUrl, wait);
+}
+
+function stateHash() {
   const h = new URLSearchParams({
     view: state.view, tx: state.tx.map((v) => v.toFixed(3)).join(','),
     rx: state.rx ? state.rx.map((v) => v.toFixed(3)).join(',') : '', ym: state.ym, hour: state.hour,
@@ -140,7 +160,7 @@ function saveState() {
     res: state.res,
   });
   if (!state.ssnAuto) h.set('ssn', state.ssn);
-  history.replaceState(null, '', '#' + h.toString());
+  return h.toString();
 }
 
 function engineCfg() {
@@ -208,10 +228,23 @@ const CoverageLayer = L.GridLayer.extend({
     drawTile(c, coords, TILE, mapField(), mapScale);
     return c;
   },
-  /** Redraw the existing tiles in place (no flash while the grid refines). */
+  /**
+   * Redraw the existing tiles in place (no flash while the grid refines), a few
+   * per frame so that the page stays responsive. Clearing is immediate.
+   */
   repaint() {
-    const f = mapField();
-    for (const t of Object.values(this._tiles || {})) drawTile(t.el, this._wrapCoords(t.coords), TILE, f, mapScale);
+    cancelAnimationFrame(this._frame);
+    const f = mapField(), scale = mapScale;
+    const tiles = Object.values(this._tiles || {});
+    const step = () => {
+      const t0 = performance.now();
+      while (tiles.length && (!f || performance.now() - t0 < 10)) {
+        const t = tiles.shift();
+        drawTile(t.el, this._wrapCoords(t.coords), TILE, f, scale);
+      }
+      if (tiles.length) this._frame = requestAnimationFrame(step);
+    };
+    step();
   },
 });
 const coverage = new CoverageLayer({ pane: 'coverage', tileSize: TILE, updateWhenZooming: false, keepBuffer: 1 });
@@ -268,6 +301,8 @@ function updateGeometry() {
   night.setLatLngs(nightPolygon(month, state.hour, year));
 }
 
+const MANUAL_SSN = `Manual SSN, version 1 scale (ITU maps). NOAA and SILSO publish version 2: multiply by ${SSN_V2_TO_V1}.`;
+
 /* ---------------- controls ---------------- */
 function fillSelect(sel, items) {
   sel.innerHTML = items.map(([v, t]) => `<option value="${v}">${t}</option>`).join('');
@@ -280,7 +315,7 @@ fillSelect($('map-band'), BANDS.map((b) => [b.name, `${b.name} (${b.f} MHz)`]));
 function syncInputs() {
   if (document.activeElement !== $('tx-pos')) $('tx-pos').value = fmtPos(state.tx);
   if (document.activeElement !== $('rx-pos')) $('rx-pos').value = state.rx ? fmtPos(state.rx) : '';
-  $('month').value = state.ym;
+  $('month').value = state.ym; $('month').classList.remove('bad');
   $('ssn').value = Math.round(state.ssn);
   $('ssn-auto').checked = state.ssnAuto;
   $('ssn').disabled = state.ssnAuto;
@@ -335,12 +370,20 @@ $('tx-gps').addEventListener('click', () => {
 
 const on = (id, ev, fn) => $(id).addEventListener(ev, fn);
 const numIn = (v, lo, hi, d) => (Number.isFinite(+v) && v !== '' ? Math.max(lo, Math.min(hi, +v)) : d);
-on('month', 'change', () => { if ($('month').value) { state.ym = $('month').value; afterChange(['path', 'map']); if (state.ssnAuto) refreshSsn(); } });
-on('ssn', 'change', () => { state.ssn = numIn($('ssn').value, 1, 311, 100); afterChange(['path', 'map']); });
-on('ssn-auto', 'change', () => { state.ssnAuto = $('ssn-auto').checked; syncInputs(); if (state.ssnAuto) refreshSsn(); else $('ssn-src').textContent = 'Manual SSN.'; saveState(); });
+on('month', 'change', () => {
+  const inp = $('month');
+  if (!inp.value) { inp.value = state.ym; return; }
+  const ym = parseMonth(inp.value); // free text where there is no month picker
+  if (!ym) { inp.classList.add('bad'); return; }
+  state.ym = ym;
+  afterChange(['path', 'map']);
+  if (state.ssnAuto) refreshSsn();
+});
+on('ssn', 'change', () => { state.ssn = numIn($('ssn').value, 1, 311, defaults.ssn); afterChange(['path', 'map']); });
+on('ssn-auto', 'change', () => { state.ssnAuto = $('ssn-auto').checked; syncInputs(); if (state.ssnAuto) refreshSsn(); else $('ssn-src').textContent = MANUAL_SSN; saveState(); });
 on('hour', 'input', () => { state.hour = +$('hour').value; afterChange(['hour']); });
 on('hour-now', 'click', () => { state.hour = new Date().getUTCHours(); afterChange(['hour']); });
-on('power', 'change', () => { state.power = numIn($('power').value, 1, 10000, 100); afterChange(['path', 'map']); });
+on('power', 'change', () => { state.power = numIn($('power').value, POWER_MIN, POWER_MAX, defaults.power); afterChange(['path', 'map']); });
 on('mode', 'change', () => { state.mode = $('mode').value; afterChange(['path', 'map']); });
 on('ant-tx', 'change', () => { state.antTx = $('ant-tx').value; if (antById(state.antTx).h) state.hTx = antById(state.antTx).h; afterChange(['path', 'map']); });
 on('ant-rx', 'change', () => { state.antRx = $('ant-rx').value; if (antById(state.antRx).h) state.hRx = antById(state.antRx).h; afterChange(['path', 'map']); });
@@ -406,13 +449,15 @@ function afterChange(what) {
 window.addEventListener('hashchange', () => {
   const h = new URLSearchParams(location.hash.slice(1));
   if (![...h.keys()].length) return;
+  clearTimeout(urlTimer); // a pending update would overwrite the pasted link
+  urlTimer = 0;
   applyHash(state, h);
   normalize(state);
   // Reuse the tab-switch path: it syncs the inputs, saves the state, and
   // adds/removes the coverage layer and grid jobs for the selected view.
   setView(state.view);
   if (state.ssnAuto) refreshSsn();
-  else $('ssn-src').textContent = 'Manual SSN.';
+  else $('ssn-src').textContent = MANUAL_SSN;
 });
 
 /* ---------------- HUD ---------------- */
@@ -434,7 +479,7 @@ async function refreshSsn() {
     // Ignore a late answer for a month the user has already left.
     if (!state.ssnAuto || state.ym !== ym) return;
     const ssn = Math.max(1, Math.min(311, Math.round(r.ssn)));
-    $('ssn-src').textContent = `NOAA SWPC ${r.src} smoothed SSN for ${r.tag}.`;
+    $('ssn-src').textContent = `NOAA SWPC ${r.src} smoothed SSN for ${r.tag}: ${r.v2.toFixed(0)} (v2) × ${SSN_V2_TO_V1} = ${ssn} (v1, used by the ITU maps).`;
     // Don't recompute the whole path/map when NOAA confirms the SSN we
     // already used (typical on first load with a fresh cache).
     if (ssn === Math.round(state.ssn)) return;
@@ -535,7 +580,7 @@ function renderPath() {
   let best = -1;
   row.forEach((r, i) => { if (r && (best < 0 || r.rel > row[best].rel + 0.5 || (Math.abs(r.rel - row[best].rel) <= 0.5 && r.snr > row[best].snr))) best = i; });
   const bestRes = best >= 0 ? row[best] : null;
-  const hops = any && d < 7000 && any.hopsF2 < 50 ? ` · ${any.hopsF2}F2 lowest mode` : (d >= 9000 ? ' · long-path model (> 9000 km)' : '');
+  const hops = any && d < 7000 && any.hopsF2 < 50 ? ` · ${any.hopsF2}F2 lowest mode` : (d >= 9000 ? ' · P.533 model for paths > 9000 km' : '');
   $('path-summary').innerHTML = (bestRes && bestRes.rel >= 10
     ? `<span class="hero">${BANDS[best].name} · ${bestRes.rel.toFixed(0)}%</span>Best band at ${String(h).padStart(2, '0')}:00 UTC`
     : `<span class="hero">No band open</span>at ${String(h).padStart(2, '0')}:00 UTC with ${state.mode}`) +
@@ -572,11 +617,11 @@ let mapGen = 0;
 // Computed points per configuration, most recently used last: going back to an
 // hour or a band already seen is instant.
 const GRID_CACHE_SIZE = 6;
-const gridCaches = new Map(); // key -> Map("lat,lon" -> Float32Array[4])
+const gridCaches = new Map(); // key -> GridStore
 function gridCacheFor(key) {
   let pts = gridCaches.get(key);
   if (pts) gridCaches.delete(key);
-  else pts = new Map();
+  else pts = new GridStore();
   gridCaches.set(key, pts);
   while (gridCaches.size > GRID_CACHE_SIZE) gridCaches.delete(gridCaches.keys().next().value);
   return pts;
@@ -612,44 +657,31 @@ async function computeMap() {
   // it, so they must not be counted again.
   const finalGrid = makeGrid(state.res);
   const total = finalGrid.nLat * finalGrid.nLon;
-  let done = 0;
-  for (let i = 0; i < finalGrid.nLat; i++) for (let j = 0; j < finalGrid.nLon; j++) {
-    if (cache.has(finalGrid.lat(i).toFixed(2) + ',' + finalGrid.lon(j).toFixed(2))) done++;
-  }
+  let done = total - cache.missing(state.res).length;
   progress(done / total);
   if (!lastGrid) hud('Computing map…');
   for (const step of levels) {
-    const grid = makeGrid(step);
-    const missing = [];
-    for (let i = 0; i < grid.nLat; i++) for (let j = 0; j < grid.nLon; j++) {
-      const k = grid.lat(i).toFixed(2) + ',' + grid.lon(j).toFixed(2);
-      if (!cache.has(k)) missing.push(grid.lat(i), grid.lon(j));
-    }
-    const chunk = 2 * Math.max(64, Math.ceil(missing.length / 2 / (pool.size * 4)));
+    const missing = cache.missing(step);
+    const chunk = Math.max(64, Math.ceil(missing.length / (pool.size * 4)));
     const jobs = [];
     for (let s = 0; s < missing.length; s += chunk) {
-      const pts = Float64Array.from(missing.slice(s, s + chunk));
-      jobs.push(pool.run({ type: 'grid', cfg, tx, hour, freqs: [freq], points: pts })
+      const cells = missing.slice(s, s + chunk);
+      jobs.push(pool.run({ type: 'grid', cfg, tx, hour, freqs: [freq], points: cache.positions(cells) })
         .then((res) => {
           // Keep finished results even if this run was superseded: they stay valid for `key`.
-          for (let p = 0; p < pts.length / 2; p++) {
-            cache.set(pts[2 * p].toFixed(2) + ',' + pts[2 * p + 1].toFixed(2), res.subarray(p * 4, p * 4 + 4));
-          }
+          cache.put(cells, res);
           if (gen !== mapGen) return;
-          done += pts.length / 2;
+          done += cells.length;
           progress(Math.min(1, done / total));
         }));
     }
     try { await Promise.all(jobs); } catch (e) { if (e.message === 'cancelled' || gen !== mapGen) return; hud('Map failed: ' + e.message); progress(null); return; }
     if (gen !== mapGen) return;
-    const raw = new Float32Array(grid.nLat * grid.nLon * 4);
-    for (let i = 0; i < grid.nLat; i++) for (let j = 0; j < grid.nLon; j++) {
-      const v = cache.get(grid.lat(i).toFixed(2) + ',' + grid.lon(j).toFixed(2));
-      if (v) raw.set(v, (i * grid.nLon + j) * 4);
+    lastGrid = { ...cache.extract(step), key };
+    renderMapFromCache(); // also refreshes the readout of a pinned point
+    if (!pinned) {
+      hud(`${step}° grid ready (${((performance.now() - t0) / 1000).toFixed(1)} s, ${pool.size} workers)` + (step !== levels[levels.length - 1] ? ' — refining…' : ''));
     }
-    lastGrid = { grid, raw, key };
-    renderMapFromCache();
-    hud(`${grid.step}° grid ready (${((performance.now() - t0) / 1000).toFixed(1)} s, ${pool.size} workers)` + (step !== levels[levels.length - 1] ? ' — refining…' : ''));
     await new Promise((r) => setTimeout(r, 0));
   }
   progress(null);
@@ -730,7 +762,7 @@ purgeOldCaches();
 syncInputs();
 updateGeometry();
 setView(state.view);
-if (state.ssnAuto) refreshSsn(); else $('ssn-src').textContent = 'Manual SSN.';
+if (state.ssnAuto) refreshSsn(); else $('ssn-src').textContent = MANUAL_SSN;
 schedule(['path', 'map']);
 // Warm all workers (decode the month's data) once the download is cached.
 ensureCached(engineCfg().month).then(() => {

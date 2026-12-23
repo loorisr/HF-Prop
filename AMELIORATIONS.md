@@ -1,5 +1,45 @@
 # Revue de code — bugs et améliorations
 
+## Revue du 2026-12-23
+
+Cette revue couvre aussi le code ITU de `engine/vendor/`, exclu de la précédente.
+
+| Point | État | Problème et correctif |
+|---|---|---|
+| B.1 | ✅ | 🔴 **SSN automatique environ 1,7 fois trop élevé** (`solar.js`). La NOAA publie le SSN en version 2, les cartes ITU attendent la version 1. Conversion `v1 = v2 × 0,6` (Rec. ITU-R P.371-9, annexe 1, éq. 2) et échelle précisée dans l'interface. Pour décembre 2026 : 49 au lieu de 81, soit une MUF 12 à 19 % plus basse en moyenne sur 4 trajets depuis Paris. |
+| B.2 | ✅ | 🟠 **Mois saisi à la main non validé** (`app.js`) dans les navigateurs sans sélecteur de mois : « 12/2026 » provoquait une erreur. Voir `parseMonth()`. |
+| B.3 | ✅ | 🟠 **Curseur d'heure et limite de `replaceState()`** : Safari lève une exception après 100 appels en 30 s, ce qui interrompait la mise à jour. L'URL est écrite au plus toutes les 400 ms. |
+| B.4 | ✅ | 🟠 **Point épinglé** : le message « grid ready » remplaçait ses valeurs après chaque calcul. |
+| B.5 | ✅ | 🟠 **Interpolation inversée au sud et à l'ouest dans le code ITU** (foF2 et M(3000)F2, jusqu'à 0,5 MHz sur foF2, saut à chaque maille de 1,5°). Corrigé dans `engine/fast/CalculateCPParameters.c`, `vendor/` reste intact. À signaler à l'ITU. |
+| B.6 | ✅ | 🟠 **Puissance inférieure à 1 W** : ramenée à 1 W sans avertissement par le moteur (limite de `ValidatePath()`). Désormais prise en compte à partir de 10 mW (WSPR à 0,2 W). |
+
+### Temps de calcul
+
+- `engine/fast/` : champ magnétique calculé une fois par point au lieu de 24, points de
+  contrôle partagés entre les heures et les bandes. Résultats identiques au bit près au
+  code ITU (`tests/compare.mjs`), hors correctif B.5.
+- Cache de grilles en tableaux plats (`GridStore`) au lieu d'une `Map` à clés texte.
+- Dessin des tuiles accéléré et réparti sur plusieurs images.
+
+Dans Chromium avec 3 workers, sur écran haute densité : carte 1,5° en 1,3 s au lieu de
+6,4 s, carte 0,75° en 2,9 s au lieu de 19,4 s.
+
+### Compilation
+
+Le build est reproductible (ordre des fichiers et horodatage fixés), et la CI vérifie que
+`p533.wasm` correspond aux sources. README, CI et binaire utilisent tous wasi-sdk 35.
+
+### Non corrigé
+
+`FindfoE()` (`vendor/CalculateCPParameters.c:495`) teste `lat < 72.5622°` au lieu de
+`lat < -72.5622°` pour la nuit polaire australe. Le cas s'applique donc presque partout la
+nuit de mai à juillet. Effet mesuré négligeable (MUF : 0,1 MHz au plus ; fiabilité sur
+40 m : 3 points au plus) : à signaler à l'ITU.
+
+---
+
+# Revue du 2026-12-12
+
 Revue du 2026-12-12 (commit `23c51cf`). Tout le code du projet a été relu
 (`web/js/*`, `engine/ohp.c`, `engine/build.sh`, `scripts/`, `tests/`, workflows),
 mais pas le code ITU de `engine/vendor/`. `node tests/smoke.mjs` passe.

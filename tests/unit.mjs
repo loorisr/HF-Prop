@@ -7,7 +7,8 @@ import {
   toLocator, parsePosition, distanceKm, bearingDeg,
   greatCircle, subsolar, nightPolygon,
 } from '../web/js/geo.js';
-import { LAT_MAX, makeGrid, sample, scaleFor } from '../web/js/render.js';
+import { LAT_MAX, FINEST_STEP, GridStore, makeGrid, sample, scaleFor, fillTile } from '../web/js/render.js';
+import { parseMonth, ssnFor } from '../web/js/solar.js';
 import { DATA_VERSION } from '../web/js/data-version.js';
 
 const near = (a, b, eps, msg) => assert.ok(Math.abs(a - b) <= eps, `${msg}: ${a} != ${b} ±${eps}`);
@@ -59,6 +60,7 @@ assert.ok(night.every(([lat, lon]) => lat >= -90 && lat <= 90 && lon >= -180 && 
 for (const step of [12, 6, 3, 1.5, 0.75]) {
   assert.equal((2 * LAT_MAX) % step, 0, `lat span divisible by ${step}`);
   assert.equal(360 % step, 0, `lon span divisible by ${step}`);
+  assert.equal(step % FINEST_STEP, 0, `${step} is a multiple of the finest step`);
 }
 const g = makeGrid(1);
 assert.equal(g.nLat, 2 * LAT_MAX + 1);
@@ -82,6 +84,83 @@ for (const kind of ['muf', 'fot', 'rel', 'snr']) {
     const s = scaleFor(kind, { dark: false, snrReq: 10, style, bands: [{ name: '20m', f: 14.1 }] });
     assert.equal(typeof s.color, 'function', `${kind}/${style} scale`);
   }
+}
+
+// ---- Computed-point store ----
+{
+  const store = new GridStore();
+  const f = (lat, lon) => [lat, lon, lat + lon, lat - lon];
+  const fill = (step) => {
+    const cells = store.missing(step), pos = store.positions(cells);
+    store.put(cells, Float32Array.from(cells.flatMap((_, p) => f(pos[2 * p], pos[2 * p + 1]))));
+    return cells.length;
+  };
+  assert.equal(fill(12), 15 * 30, 'all points of the 12° grid');
+  assert.equal(fill(6), 29 * 60 - 15 * 30, 'the 6° grid reuses the 12° points');
+  assert.equal(store.missing(6).length, 0);
+  const { grid, raw } = store.extract(6);
+  for (const [i, j] of [[0, 0], [7, 13], [28, 59]]) {
+    const p = (i * grid.nLon + j) * 4;
+    assert.deepEqual([...raw.subarray(p, p + 4)], f(grid.lat(i), grid.lon(j)), `point ${i},${j}`);
+  }
+  assert.ok(Number.isNaN(store.extract(3).raw[4]), 'points not computed yet are NaN');
+}
+
+// ---- Tile drawing: same pixels as a direct sample of each one ----
+{
+  const grid = makeGrid(6), values = new Float32Array(grid.nLat * grid.nLon * 4);
+  for (let i = 0; i < grid.nLat; i++) for (let j = 0; j < grid.nLon; j++) {
+    values[(i * grid.nLon + j) * 4 + 1] = 15 + 14 * Math.sin(i / 3) * Math.cos((j * Math.PI) / 15);
+  }
+  values[(14 * grid.nLon + 30) * 4 + 1] = NaN; // a hole near 0°, 0°
+  const field = { grid, values, stride: 4, off: 1 }, N = 64;
+  const bands = [1.85, 3.6, 7.1, 14.1, 21.1, 28.3].map((f) => ({ name: `${f}`, f }));
+  for (const style of ['bands', 'gradient']) for (const kind of ['fot', 'rel', 'snr']) {
+    const scale = scaleFor(kind, { dark: false, snrReq: 10, style, bands });
+    for (const c of [{ x: 0, y: 0, z: 0 }, { x: 1, y: 1, z: 1 }, { x: 3, y: 1, z: 2 }, { x: 4, y: 3, z: 3 }]) {
+      const d = new Uint8ClampedArray(N * N * 4);
+      fillTile(d, N, N, c, 256, field, scale);
+      const world = N * 2 ** c.z;
+      for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
+        const lat = (Math.atan(Math.sinh(Math.PI * (1 - (2 * (c.y * N + y + 0.5)) / world))) * 180) / Math.PI;
+        const lon = ((c.x * N + x + 0.5) / world) * 360 - 180;
+        const v = Math.abs(lat) <= LAT_MAX ? sample(grid, values, lat, lon, 4, 1) : NaN;
+        const want = scale.color(v), o = (y * N + x) * 4;
+        const where = `${style}/${kind} tile ${c.z}/${c.x}/${c.y} pixel ${x},${y}`;
+        if (style === 'bands' && want) {
+          const f = d[o + 3] === 235 ? 0.55 : 1; // class outline
+          for (let k = 0; k < 3; k++) near(d[o + k], want[k] * f, 0.51, where);
+        } else if (!want) {
+          assert.ok(d[o + 3] === 0 || kind === 'rel' && Math.abs(v - 5) < 0.05, `transparent ${where}`);
+        } else if (!(kind === 'rel' && Math.abs(v - 5) < 0.05)) {
+          for (let k = 0; k < 4; k++) near(d[o + k], want[k] * (k === 3 ? 255 : 1), 1.5, where);
+        }
+      }
+    }
+  }
+}
+
+// ---- Month typed by hand ----
+for (const [text, want] of [['2026-12', '2026-12'], ['2026-3', '2026-03'], ['12/2026', '2026-12'], [' 3.2026 ', '2026-03'],
+  ['2026/07', '2026-07'], ['13/2026', null], ['2026-00', null], ['1899-01', null], ['2101-01', null], ['December', null], ['', null], [undefined, null]]) {
+  assert.equal(parseMonth(text), want, `month "${text}"`);
+}
+
+// ---- Sunspot number: NOAA version 2 -> ITU version 1 ----
+{
+  globalThis.localStorage ??= { getItem: () => null, setItem: () => {} };
+  const realFetch = globalThis.fetch;
+  const tables = {
+    observed: [{ 'time-tag': '2026-05', smoothed_ssn: 84.7 }, { 'time-tag': '2026-06', smoothed_ssn: -1 }],
+    predicted: [{ 'time-tag': '2026-12', predicted_ssn: 80.9 }],
+  };
+  globalThis.fetch = async (url) => ({ ok: true, json: async () => (url.includes('predicted') ? tables.predicted : tables.observed) });
+  const may = await ssnFor(2026, 5), dec = await ssnFor(2026, 12), jun = await ssnFor(2026, 6);
+  globalThis.fetch = realFetch;
+  near(may.ssn, 50.82, 1e-9, 'observed SSN × 0.6');
+  assert.equal(may.v2, 84.7);
+  near(dec.ssn, 48.54, 1e-9, 'predicted SSN × 0.6');
+  assert.deepEqual([dec.src, dec.tag, jun.tag], ['predicted', '2026-12', '2026-05']);
 }
 
 // ---- Data cache version (generated by scripts/pack_data.py) ----

@@ -99,7 +99,8 @@ function discreteScaleFor(kind, { dark, snrReq, bands }) {
  * Color scale for a map kind. `dark` flips the sequential ramp so that
  * "more" is always the higher-contrast end against the basemap.
  * style: 'bands' (discrete classes) or 'gradient' (continuous).
- * Returns { color(v) -> [r,g,b,a] | null, unit, label, ... }.
+ * Returns { color(v) -> [r,g,b,a] | null, unit, label, ... }. Continuous scales
+ * are constant outside [lo, hi], in the unit of v (min / max are for the legend).
  */
 export function scaleFor(kind, { dark, snrReq = 0, style = 'gradient', bands = [] }) {
   if (style === 'bands') return discreteScaleFor(kind, { dark, snrReq, bands });
@@ -107,7 +108,7 @@ export function scaleFor(kind, { dark, snrReq = 0, style = 'gradient', bands = [
   const neutral = dark ? hex('#383835') : hex('#f0efec');
   if (kind === 'rel') {
     return {
-      label: 'Reliability', unit: '%', min: 0, max: 100, ticks: [0, 25, 50, 75, 100],
+      label: 'Reliability', unit: '%', min: 0, max: 100, lo: 0, hi: 100, ticks: [0, 25, 50, 75, 100],
       color(v) {
         if (!(v >= 5)) return null;
         const c = rampAt(seq, v / 100);
@@ -121,6 +122,7 @@ export function scaleFor(kind, { dark, snrReq = 0, style = 'gradient', bands = [
     const lo = hex(RED), hi = hex(BLUEPOLE);
     return {
       label: 'SNR margin vs. required', unit: 'dB', min: -20, max: 20, ticks: [-20, -10, 0, 10, 20],
+      lo: snrReq - 20, hi: snrReq + 20,
       color(v) {
         if (!Number.isFinite(v)) return null;
         const m = Math.max(-20, Math.min(20, v - snrReq)) / 20;
@@ -134,7 +136,7 @@ export function scaleFor(kind, { dark, snrReq = 0, style = 'gradient', bands = [
   }
   // 'muf' and 'fot': MHz
   return {
-    label: kind === 'fot' ? 'Best frequency (FOT)' : 'MUF (median)', unit: 'MHz', min: 0, max: 30,
+    label: kind === 'fot' ? 'Best frequency (FOT)' : 'MUF (median)', unit: 'MHz', min: 0, max: 30, lo: 0, hi: 30,
     ticks: [0, 7, 14, 21, 28],
     color(v) {
       if (!(v > 0)) return null;
@@ -164,6 +166,68 @@ export function makeGrid(step) {
   };
 }
 
+/** Finest map grid step (degrees): every selectable step is a multiple of it. */
+export const FINEST_STEP = 0.75;
+
+/**
+ * Computed points of one configuration, for all grid steps at once: flat arrays
+ * indexed on the finest grid, so a refined map reuses the coarser points.
+ * Points are designated by their index ("cell") on that grid.
+ */
+export class GridStore {
+  constructor() {
+    this.fine = makeGrid(FINEST_STEP);
+    const n = this.fine.nLat * this.fine.nLon;
+    this.values = new Float32Array(n * 4); // muf50, muf90, snr, rel
+    this.known = new Uint8Array(n);
+  }
+
+  /** Call fn(cell, position) for each point of the grid of this step. */
+  _each(step, fn) {
+    const grid = makeGrid(step), k = Math.round(step / FINEST_STEP);
+    for (let i = 0, p = 0; i < grid.nLat; i++) {
+      const row = i * k * this.fine.nLon;
+      for (let j = 0; j < grid.nLon; j++, p++) fn(row + j * k, p);
+    }
+    return grid;
+  }
+
+  /** Cells of the grid of this step that are not computed yet. */
+  missing(step) {
+    const out = [];
+    this._each(step, (cell) => { if (!this.known[cell]) out.push(cell); });
+    return out;
+  }
+
+  /** [lat0, lon0, lat1, lon1, …] of the given cells. */
+  positions(cells) {
+    const out = new Float64Array(cells.length * 2);
+    cells.forEach((cell, p) => {
+      out[2 * p] = this.fine.lat(Math.floor(cell / this.fine.nLon));
+      out[2 * p + 1] = this.fine.lon(cell % this.fine.nLon);
+    });
+    return out;
+  }
+
+  /** Store results (4 values per cell, in the order of `cells`). */
+  put(cells, results) {
+    cells.forEach((cell, p) => {
+      for (let v = 0; v < 4; v++) this.values[cell * 4 + v] = results[p * 4 + v];
+      this.known[cell] = 1;
+    });
+  }
+
+  /** Extract a complete grid: { grid, raw } with 4 interleaved values per point. */
+  extract(step) {
+    const g = makeGrid(step);
+    const raw = new Float32Array(g.nLat * g.nLon * 4);
+    this._each(step, (cell, p) => {
+      for (let v = 0; v < 4; v++) raw[p * 4 + v] = this.known[cell] ? this.values[cell * 4 + v] : NaN;
+    });
+    return { grid: g, raw };
+  }
+}
+
 /**
  * Bilinear sample at lat/lon; NaN-aware. values[] is row-major nLat x nLon,
  * interleaved: the value of cell p is values[p * stride + off].
@@ -189,6 +253,19 @@ export function sample(grid, values, lat, lon, stride = 1, off = 0) {
   return w > 0.25 ? s / w : NaN;
 }
 
+const LUT_SIZE = 2048;
+/** RGBA colors (0-255) of a continuous scale, sampled over [scale.lo, scale.hi]. */
+function lutOf(scale) {
+  if (!scale.lut) {
+    scale.lut = new Uint8ClampedArray(LUT_SIZE * 4); // transparent where color() is null
+    for (let i = 0; i < LUT_SIZE; i++) {
+      const c = scale.color(scale.lo + ((scale.hi - scale.lo) * i) / (LUT_SIZE - 1));
+      if (c) scale.lut.set([c[0], c[1], c[2], c[3] * 255], i * 4);
+    }
+  }
+  return scale.lut;
+}
+
 /**
  * Draw one Web-Mercator map tile (Leaflet x/y/z) into `canvas`, which must
  * already be sized (canvas.width = tileSize * ratio). `field` = { grid,
@@ -199,54 +276,80 @@ export function sample(grid, values, lat, lon, stride = 1, off = 0) {
 export function drawTile(canvas, coords, tileSize, field, scale) {
   const W = canvas.width, H = canvas.height;
   const ctx = canvas.getContext('2d');
-  ctx.clearRect(0, 0, W, H);
-  if (!field) return;
+  if (!field) { ctx.clearRect(0, 0, W, H); return; }
+  const img = ctx.createImageData(W, H);
+  fillTile(img.data, W, H, coords, tileSize, field, scale);
+  ctx.putImageData(img, 0, 0);
+}
+
+/** Pixels of drawTile(): fills the RGBA array `d`, initially transparent. */
+export function fillTile(d, W, H, coords, tileSize, field, scale) {
   const world = tileSize * 2 ** coords.z * (W / tileSize); // world size in canvas pixels
   const gx0 = coords.x * W, gy0 = coords.y * H;
   const latAt = (gy) => (Math.atan(Math.sinh(Math.PI - (2 * Math.PI * gy) / world)) * 180) / Math.PI;
   // gx / world in [0, 1) maps to -180..180; wrapped world copies fold back in.
   const lonAt = (gx) => { let l = ((gx / world) * 360) % 360; if (l < 0) l += 360; return l - 180; };
   const { grid, values, stride, off } = field;
-  const img = ctx.createImageData(W, H);
-  const d = img.data;
-  const M = W + 2; // class buffer with a 1 px margin on each side
-  const cls = scale.discrete ? new Int16Array(M * (H + 2)) : null;
-  const alpha255 = scale.discrete ? Math.round(scale.alpha * 255) : 0;
-  const lons = new Float64Array(M);
-  for (let x = -1; x <= W; x++) lons[x + 1] = lonAt(gx0 + x + 0.5);
-  for (let y = -1; y <= H; y++) {
+  const M = W + 2; // rows are sampled with a 1 px margin on each side
+
+  // The column neighbours and weights are the same for every row of the tile.
+  const lons = new Float64Array(M), tx = new Float64Array(M);
+  const ja = new Int32Array(M), jb = new Int32Array(M);
+  for (let x = 0; x < M; x++) {
+    lons[x] = lonAt(gx0 + x - 0.5);
+    const fj = (lons[x] + 180) / grid.step, j = Math.floor(fj);
+    tx[x] = fj - j;
+    ja[x] = (j % grid.nLon) * stride + off;
+    jb[x] = ((j + 1) % grid.nLon) * stride + off;
+  }
+  const line = new Float64Array(M);
+  /** Sample canvas row y (margin included) into `line`. */
+  const sampleRow = (y) => {
     const lat = latAt(gy0 + y + 0.5);
-    const inside = y >= 0 && y < H;
-    const ok = Math.abs(lat) <= LAT_MAX;
-    for (let x = -1; x <= W; x++) {
-      const v = ok ? sample(grid, values, lat, lons[x + 1], stride, off) : NaN;
-      const o = (y * W + x) * 4;
-      if (cls) {
-        const k = scale.classOf(v);
-        cls[(y + 1) * M + x + 1] = k;
-        if (!inside || x < 0 || x >= W || k < 0) continue;
-        const c = scale.classes[k].color;
-        d[o] = c[0]; d[o + 1] = c[1]; d[o + 2] = c[2]; d[o + 3] = alpha255;
-        continue;
-      }
-      if (!inside || x < 0 || x >= W) continue;
-      const c = scale.color(v);
-      if (!c) continue;
-      d[o] = c[0]; d[o + 1] = c[1]; d[o + 2] = c[2]; d[o + 3] = c[3] * 255;
+    if (!(Math.abs(lat) <= LAT_MAX)) { line.fill(NaN); return; }
+    const fi = (lat + LAT_MAX) / grid.step;
+    const i0 = Math.max(0, Math.min(grid.nLat - 2, Math.floor(fi)));
+    const ty = Math.max(0, Math.min(1, fi - i0));
+    const r0 = i0 * grid.nLon * stride, r1 = r0 + grid.nLon * stride;
+    for (let x = 0; x < M; x++) {
+      const a = ja[x], b = jb[x], t = tx[x];
+      const lo = values[r0 + a] + (values[r0 + b] - values[r0 + a]) * t;
+      const hi = values[r1 + a] + (values[r1 + b] - values[r1 + a]) * t;
+      const v = lo + (hi - lo) * ty;
+      // NaN: a corner has no data, let sample() weigh the others.
+      line[x] = v === v ? v : sample(grid, values, lat, lons[x], stride, off);
     }
-  }
-  if (cls) {
-    for (let y = 0; y < H; y++) {
-      for (let x = 0; x < W; x++) {
-        const p = (y + 1) * M + x + 1, k = cls[p];
-        if (k < 0) continue;
-        // Draw the line on the higher class only, so it stays 1 px wide.
-        if (cls[p - 1] < k || cls[p + 1] < k || cls[p - M] < k || cls[p + M] < k) {
-          const o = (y * W + x) * 4;
-          d[o] *= 0.55; d[o + 1] *= 0.55; d[o + 2] *= 0.55; d[o + 3] = 235;
-        }
+  };
+
+  if (!scale.discrete) {
+    const lut = lutOf(scale), k = (LUT_SIZE - 1) / (scale.hi - scale.lo);
+    for (let y = 0, o = 0; y < H; y++) {
+      sampleRow(y);
+      for (let x = 1; x <= W; x++, o += 4) {
+        const v = line[x];
+        if (v !== v) continue;
+        const c = Math.round(Math.max(0, Math.min(LUT_SIZE - 1, (v - scale.lo) * k))) * 4;
+        d[o] = lut[c]; d[o + 1] = lut[c + 1]; d[o + 2] = lut[c + 2]; d[o + 3] = lut[c + 3];
       }
     }
+    return;
   }
-  ctx.putImageData(img, 0, 0);
+
+  const cls = new Int16Array(M * (H + 2));
+  for (let y = -1, p = 0; y <= H; y++) {
+    sampleRow(y);
+    for (let x = 0; x < M; x++, p++) cls[p] = scale.classOf(line[x]);
+  }
+  const alpha = Math.round(scale.alpha * 255);
+  for (let y = 0, o = 0; y < H; y++) {
+    for (let x = 0; x < W; x++, o += 4) {
+      const p = (y + 1) * M + x + 1, k = cls[p];
+      if (k < 0) continue;
+      const c = scale.classes[k].color;
+      // Draw the line on the higher class only, so it stays 1 px wide.
+      const edge = cls[p - 1] < k || cls[p + 1] < k || cls[p - M] < k || cls[p + M] < k;
+      const f = edge ? 0.55 : 1;
+      d[o] = c[0] * f; d[o + 1] = c[1] * f; d[o + 2] = c[2] * f; d[o + 3] = edge ? 235 : alpha;
+    }
+  }
 }
